@@ -15,9 +15,28 @@ export function buildInternalIssueAutoReplyMarker(issueKey: string) {
  * The auto-reply is posted with the plugin's own token account, which is not the Issue
  * author, so without this guard the bot's "已收到" comment would be counted as the first
  * human response and hide real 48h+ responsiveness. Callers use this to drop bot comments.
+ *
+ * Matching is twofold on purpose. The marker only exists on comments this plugin posted;
+ * the 2026-10-29 bulk acknowledgement (139 Issues) was sent by a one-off script with the
+ * plain template text and no marker, so text matching is what keeps those bot replies out
+ * of the first-response metric and out of the ledger's 超期 clock. Pass the configured
+ * template to also catch acknowledgements posted after the user edited the text.
  */
-export function isInternalIssueAutoReplyComment(body: string | null | undefined): boolean {
-	return (body ?? '').includes(INTERNAL_ISSUE_AUTO_REPLY_MARKER_PREFIX);
+export function isInternalIssueAutoReplyComment(
+	body: string | null | undefined,
+	template: string = DEFAULT_INTERNAL_ISSUE_AUTO_REPLY_TEMPLATE,
+): boolean {
+	const normalizedBody = normalizeAutoReplyText(body);
+	if (normalizedBody.includes(INTERNAL_ISSUE_AUTO_REPLY_MARKER_PREFIX)) {
+		return true;
+	}
+
+	const normalizedTemplate = normalizeAutoReplyText(template);
+	return normalizedTemplate.length > 0 && normalizedBody.includes(normalizedTemplate);
+}
+
+function normalizeAutoReplyText(value: string | null | undefined) {
+	return (value ?? '').replace(/\s+/g, ' ').trim();
 }
 
 export function appendInternalIssueAutoReplyMarker(body: string, issueKey: string) {

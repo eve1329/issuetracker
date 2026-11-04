@@ -4,6 +4,7 @@ import {
 	DEFAULT_INTERNAL_ISSUE_AUTO_REPLY_TEMPLATE,
 	normalizeInternalIssueAutoReplyDelayHours,
 } from '../Notifications/internal-issue-auto-reply';
+import {DEFAULT_ISSUE_OVERDUE_DAYS, normalizeIssueOverdueDays} from '../Issues/issue-overdue';
 
 export function detectGitHost(gitlabUrl: string, apiBaseUrl?: string): SupportedGitHost {
 	const combined = `${gitlabUrl} ${apiBaseUrl ?? ''}`.toLowerCase();
@@ -100,6 +101,7 @@ export const DEFAULT_SETTINGS: GitlabIssuesSettings = {
 	internalUserWhitelist: [],
 	internalMemberDirectory: {},
 	issueLedgerStartMonth: '',
+	issueOverdueDays: DEFAULT_ISSUE_OVERDUE_DAYS,
 	classificationRules: {
 		titlePrefixes: {
 			'[BUG]': 'bug',
@@ -188,6 +190,7 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 	const rawClassificationRules = rawData.classificationRules;
 	const internalMemberDirectory = normalizeInternalMemberDirectory(rawData.internalMemberDirectory);
 	const issueLedgerStartMonth = normalizeIssueLedgerStartMonth(rawData.issueLedgerStartMonth);
+	const issueOverdueDays = normalizeIssueOverdueDays(rawData.issueOverdueDays);
 	const localNewIssueNotifications = typeof rawData.localNewIssueNotifications === 'boolean'
 		? rawData.localNewIssueNotifications
 		: typeof legacyLocalNewExternalIssueNotifications === 'boolean'
@@ -222,6 +225,7 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 		...mergedSettings,
 		internalMemberDirectory,
 		issueLedgerStartMonth,
+		issueOverdueDays,
 		classificationRules,
 		localNewIssueNotifications,
 		feishuWebhookUrl,
@@ -333,6 +337,14 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: 'Only include issues created in this month or later. Use YYYY-MM; leave empty to include all dates.',
 				placeholder: '2026-07',
 				value: 'issueLedgerStartMonth'
+			},
+			{
+				title: 'Issue Overdue Threshold (days)',
+				description: 'An open Issue is marked overdue in the Excel ledger once no reply from someone other than the author landed within this many days. Bot acknowledgements never count; a never-answered Issue counts from its creation time. Defaults to 14.',
+				placeholder: String(DEFAULT_ISSUE_OVERDUE_DAYS),
+				value: 'issueOverdueDays',
+				modifier: 'number',
+				inputType: 'number',
 			},
 			{
 				title: 'Classification Rules',
@@ -527,6 +539,14 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: '仅导出该月份及之后创建的 issue，格式为 YYYY-MM；留空则不过滤创建时间。修改月份会重新建立台账序号。',
 				placeholder: '2026-07',
 				value: 'issueLedgerStartMonth'
+			},
+			{
+				title: 'Issue 超期天数',
+				description: '台账中 open 状态的 issue，若在此天数内没有「提问人以外的真人回复」即标记为超期；机器人「已收到」自动回复不计入，从未有人回复时按创建时间起算。默认 14 天。',
+				placeholder: String(DEFAULT_ISSUE_OVERDUE_DAYS),
+				value: 'issueOverdueDays',
+				modifier: 'number',
+				inputType: 'number',
 			},
 			{
 				title: '分类规则',

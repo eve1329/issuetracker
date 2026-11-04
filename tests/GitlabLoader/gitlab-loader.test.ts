@@ -180,7 +180,7 @@ describe('GitlabLoader', () => {
 		);
 	});
 
-	it('selects the first non-author, non-system Issue comment without persisting comment content', async () => {
+	it('selects the first and last non-author, non-system Issue comment in one scan', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
@@ -190,16 +190,17 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T10:00:00+08:00', author: {username: 'reviewer_c'}},
 		]);
 
-		await expect(gitlabLoader.loadFirstOtherPersonResponseAt('docs', 16, 'partner_a')).resolves.toBe(
-			'2026-06-17T09:45:00+08:00',
-		);
+		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+			firstResponseAt: '2026-06-17T09:45:00+08:00',
+			lastResponseAt: '2026-06-17T10:00:00+08:00',
+		});
 		expect(mockLoadAllPages).toHaveBeenCalledWith(
 			'https://gitcode.com/api/v5/repos/CPF-KMP-CMP/docs/issues/16/comments',
 			mockSettings.gitlabToken,
 		);
 	});
 
-	it('ignores the plugin auto-reply comment when computing the first response', async () => {
+	it('ignores the plugin auto-reply comment when computing both response timestamps', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
@@ -209,19 +210,59 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
 		]);
 
-		await expect(gitlabLoader.loadFirstOtherPersonResponseAt('docs', 16, 'partner_a')).resolves.toBe(
-			'2026-06-17T09:45:00+08:00',
-		);
+		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+			firstResponseAt: '2026-06-17T09:45:00+08:00',
+			lastResponseAt: '2026-06-17T09:45:00+08:00',
+		});
 	});
 
-	it('returns an empty first response when only the plugin auto-reply exists', async () => {
+	it('ignores an acknowledgement posted without the auto-reply marker', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			// The 2026-10-29 bulk acknowledgement went out from a one-off script: same template
+			// text, no marker. It must not reset the ledger's overdue clock.
+			{created_at: '2026-10-29T15:00:00+08:00', author: {username: 'vin_chen'}, body: '已收到，感谢反馈，我们会尽快跟进。'},
+			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
+		]);
+
+		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+			firstResponseAt: '2026-06-17T09:45:00+08:00',
+			lastResponseAt: '2026-06-17T09:45:00+08:00',
+		});
+	});
+
+	it('honours a customized auto-reply template when filtering acknowledgements', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		const defaultTemplate = mockSettings.internalIssueAutoReplyTemplate;
+		mockSettings.internalIssueAutoReplyTemplate = '机器人已受理';
+		mockLoadAllPages.mockResolvedValueOnce([
+			{created_at: '2026-10-29T15:00:00+08:00', author: {username: 'vin_chen'}, body: '机器人已受理，请稍候。'},
+			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
+		]);
+
+		try {
+			await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+				firstResponseAt: '2026-06-17T09:45:00+08:00',
+				lastResponseAt: '2026-06-17T09:45:00+08:00',
+			});
+		} finally {
+			mockSettings.internalIssueAutoReplyTemplate = defaultTemplate;
+		}
+	});
+
+	it('returns empty response timestamps when only the plugin auto-reply exists', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
 			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'vin_chen'}, body: '已收到\n\n<!-- issuetracker-auto-reply:CPF-KMP-CMP/docs#16 -->'},
 		]);
 
-		await expect(gitlabLoader.loadFirstOtherPersonResponseAt('docs', 16, 'partner_a')).resolves.toBe('');
+		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+			firstResponseAt: '',
+			lastResponseAt: '',
+		});
 	});
 
 	it('posts a comment to the repository Issue comments endpoint', async () => {

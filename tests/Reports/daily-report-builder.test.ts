@@ -20,6 +20,8 @@ function makeIssue(partial: Partial<NormalizedIssueNote>): NormalizedIssueNote {
 		internalMatchedBy: 'none',
 		firstResponseAt: '',
 		firstResponseCheckedAt: '',
+		lastResponseAt: '',
+		lastResponseCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'bug',

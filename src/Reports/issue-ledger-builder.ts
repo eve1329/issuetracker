@@ -12,6 +12,10 @@ import {
 	isOnOrAfterStartMonth,
 	normalizeStartMonth,
 } from '../Issues/issue-scope';
+import {
+	normalizeIssueOverdueDays,
+	resolveIssueOverdueStatus,
+} from '../Issues/issue-overdue';
 
 export interface IssueLedgerSerialState {
 	nextSerial: number;
@@ -25,6 +29,10 @@ export interface IssueLedgerSettings {
 	internalUserWhitelist?: string[];
 	internalReferencePrefixes?: string[];
 	startMonth?: string;
+	/** Silence threshold in days before an open Issue counts as 超期; defaults to 14. */
+	overdueDays?: number;
+	/** ISO timestamp used as "now" for the overdue computation; defaults to the current time. */
+	referenceTime?: string;
 }
 
 export interface IssueLedgerRow {
@@ -42,6 +50,9 @@ export interface IssueLedgerRow {
 	department: string;
 	firstResponseAt: string;
 	firstResponseDuration: string;
+	lastResponseAt: string;
+	overdue: string;
+	isOverdue: boolean;
 	newlyClosed: boolean;
 	evidence: string;
 }
@@ -49,6 +60,11 @@ export interface IssueLedgerRow {
 export interface IssueLedgerBuildResult {
 	rows: IssueLedgerRow[];
 	serialState: IssueLedgerSerialState;
+}
+
+interface IssueOverdueContext {
+	thresholdDays: number;
+	now: number;
 }
 
 export const ISSUE_LEDGER_HEADERS = [
@@ -65,6 +81,8 @@ export const ISSUE_LEDGER_HEADERS = [
 	'创建时间',
 	'首次响应时间',
 	'首次响应时长',
+	'最后回复时间',
+	'超期',
 ];
 const CREATED_AT_FORMATTER = new Intl.DateTimeFormat('en-US', {
 	timeZone: 'Asia/Shanghai',
@@ -90,6 +108,10 @@ export function buildIssueLedger(
 
 	const uniqueIssues = deduplicateIssues(issues);
 	const startMonth = normalizeStartMonth(settings.startMonth);
+	const overdueContext = {
+		thresholdDays: normalizeIssueOverdueDays(settings.overdueDays),
+		now: resolveReferenceTime(settings.referenceTime),
+	};
 	const internalEvidenceByUsername = buildInternalAuthorEvidenceIndex(uniqueIssues, settings, startMonth);
 	const eligibleIssues = uniqueIssues.filter((issue) => isOnOrAfterStartMonth(issue, startMonth));
 	const eligibleIssueKeys = new Set(eligibleIssues.map(buildIssueKey));
@@ -132,6 +154,7 @@ export function buildIssueLedger(
 				whitelist,
 				internalEvidenceByUsername,
 				settings,
+				overdueContext,
 				isClosedIssue(issue) && previouslyTrackedIssueKeys.has(issueKey) && isOpenIssueState(previousIssueStates[issueKey]),
 			);
 		})
@@ -168,6 +191,7 @@ function buildRow(
 	whitelist: Set<string>,
 	internalEvidenceByUsername: Map<string, InternalAuthorEvidence[]>,
 	settings: IssueLedgerSettings,
+	overdueContext: IssueOverdueContext,
 	newlyClosed: boolean,
 ): IssueLedgerRow {
 	const username = normalizeUsername(issue.authorUsername);
@@ -185,6 +209,20 @@ function buildRow(
 		?? internalEvidence
 		?? (relatedIdentityEvidence ? formatRelatedIdentityEvidence(relatedIdentityEvidence) : null)
 		?? (username ? '外部账号' : '未提供账号，未命中内部编号或工作标记');
+	// Without a completed comment scan the last reply time is unknown, and a creation-time
+	// fallback would accuse an Issue that may well have been answered yesterday. Blank beats
+	// wrong: the cell stays empty until a scan records either a reply or a confirmed silence.
+	// Tolerate a note written before this metric existed (or hand-edited in the vault): one
+	// malformed note must not take down the whole ledger write and mark the sync degraded.
+	const repliesScanned = Boolean((issue.lastResponseCheckedAt ?? '').trim());
+	const overdueStatus = resolveIssueOverdueStatus(
+		{
+			state: issue.state,
+			createdAt: issue.createdAt,
+			lastResponseAt: issue.lastResponseAt,
+		},
+		{thresholdDays: overdueContext.thresholdDays, now: overdueContext.now},
+	);
 
 	return {
 		serial,
@@ -199,8 +237,11 @@ function buildRow(
 		name: personnelType === '内部' ? (directoryName || issue.authorName).trim() : '',
 		personnelType,
 		department: '',
-		firstResponseAt: formatFirstResponseAt(issue.createdAt, issue.firstResponseAt),
+		firstResponseAt: formatResponseTimestamp(issue.createdAt, issue.firstResponseAt),
 		firstResponseDuration: formatFirstResponseDuration(issue.createdAt, issue.firstResponseAt),
+		lastResponseAt: formatResponseTimestamp(issue.createdAt, issue.lastResponseAt),
+		overdue: formatOverdueLabel(overdueStatus, repliesScanned),
+		isOverdue: overdueStatus.isOverdue && repliesScanned,
 		newlyClosed,
 		evidence,
 	};
@@ -254,8 +295,8 @@ function formatCreatedAt(createdAt: string) {
 		+ ` ${parts.get('hour')}:${parts.get('minute')}:${parts.get('second')}`;
 }
 
-function formatFirstResponseAt(createdAt: string, firstResponseAt: string | undefined) {
-	const normalizedResponseAt = firstResponseAt?.trim() ?? '';
+function formatResponseTimestamp(createdAt: string, responseAt: string | undefined) {
+	const normalizedResponseAt = responseAt?.trim() ?? '';
 	const createdTime = Date.parse(createdAt);
 	const responseTime = Date.parse(normalizedResponseAt);
 	if (!normalizedResponseAt || !Number.isFinite(createdTime) || !Number.isFinite(responseTime) || responseTime < createdTime) {
@@ -263,6 +304,26 @@ function formatFirstResponseAt(createdAt: string, firstResponseAt: string | unde
 	}
 
 	return formatCreatedAt(normalizedResponseAt);
+}
+
+function formatOverdueLabel(
+	status: {isOpen: boolean; isOverdue: boolean; daysOverdue: number},
+	repliesScanned: boolean,
+) {
+	if (!status.isOpen || !repliesScanned) {
+		return '';
+	}
+
+	if (!status.isOverdue) {
+		return '未超期';
+	}
+
+	return status.daysOverdue > 0 ? `超期${status.daysOverdue}天` : '超期';
+}
+
+function resolveReferenceTime(referenceTime: string | undefined) {
+	const parsed = Date.parse(referenceTime?.trim() ?? '');
+	return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
 function formatFirstResponseDuration(createdAt: string, firstResponseAt: string | undefined) {

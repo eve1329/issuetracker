@@ -1,5 +1,6 @@
 import {
 	buildIssueLedger,
+	ISSUE_LEDGER_HEADERS,
 	IssueLedgerSerialState,
 } from '../../src/Reports/issue-ledger-builder';
 import {NormalizedIssueNote} from '../../src/Issues/issue-note';
@@ -23,6 +24,8 @@ function makeIssue(overrides: Partial<NormalizedIssueNote> = {}): NormalizedIssu
 		internalMatchedBy: 'none',
 		firstResponseAt: '',
 		firstResponseCheckedAt: '',
+		lastResponseAt: '',
+		lastResponseCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'unknown',
@@ -346,6 +349,116 @@ describe('buildIssueLedger', () => {
 		expect(result.rows[0]).toEqual(expect.objectContaining({
 			personnelType: '外部伙伴',
 			evidence: '外部账号',
+		}));
+	});
+});
+
+describe('buildIssueLedger overdue columns', () => {
+	// 2026-11-04T09:00:00Z; the ledger renders timestamps in Asia/Shanghai.
+	const referenceTime = '2026-11-04T17:00:00+08:00';
+	const SCANNED_AT = '2026-11-04T16:00:00.000Z';
+
+	it('appends the last-reply and overdue headers after the first-response columns', () => {
+		expect(ISSUE_LEDGER_HEADERS.slice(-4)).toEqual([
+			'首次响应时间',
+			'首次响应时长',
+			'最后回复时间',
+			'超期',
+		]);
+	});
+
+	it('marks an open Issue overdue once the last reply passes the threshold', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-09-01T09:00:00+08:00', lastResponseAt: '2026-09-10T09:00:00+08:00', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			lastResponseAt: '2026/9/10 09:00:00',
+			overdue: '超期41天',
+			isOverdue: true,
+		}));
+	});
+
+	it('labels the exact threshold day as overdue without a day count', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-10-01T09:00:00+08:00', lastResponseAt: '2026-10-21T17:00:00+08:00', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({overdue: '超期', isOverdue: true}));
+	});
+
+	it('reports 未超期 while the last reply is inside the window', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-10-20T09:00:00+08:00', lastResponseAt: '2026-10-30T09:00:00+08:00', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			lastResponseAt: '2026/10/30 09:00:00',
+			overdue: '未超期',
+			isOverdue: false,
+		}));
+	});
+
+	it('counts from the creation time when nobody ever replied', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-10-01T09:00:00+08:00', lastResponseAt: '', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			lastResponseAt: '',
+			overdue: '超期20天',
+			isOverdue: true,
+		}));
+	});
+
+	it('honours a custom threshold', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-10-20T09:00:00+08:00', lastResponseAt: '2026-10-30T09:00:00+08:00', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime, overdueDays: 3},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({overdue: '超期2天', isOverdue: true}));
+	});
+
+	it('leaves the overdue column blank for a closed Issue', () => {
+		const result = buildIssueLedger(
+			[makeIssue({state: 'closed', createdAt: '2026-08-01T09:00:00+08:00', lastResponseAt: '', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime},
+			{
+				nextSerial: 2,
+				serialByIssueKey: {'CPF-KMP-CMP/repo-a#1': 1},
+				issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#1': 'open'},
+			},
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			state: 'closed',
+			overdue: '',
+			isOverdue: false,
+			newlyClosed: true,
+		}));
+	});
+
+	it('leaves the verdict blank until the Issue has been scanned for replies', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-08-01T09:00:00+08:00', lastResponseAt: '', lastResponseCheckedAt: ''})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			lastResponseAt: '',
+			overdue: '',
+			isOverdue: false,
 		}));
 	});
 });

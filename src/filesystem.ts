@@ -277,6 +277,8 @@ export default class Filesystem {
 					internalMatchedBy: String(frontmatter.internalMatchedBy ?? 'none') as NormalizedIssueNote['internalMatchedBy'],
 					firstResponseAt: String(frontmatter.firstResponseAt ?? ''),
 					firstResponseCheckedAt: String(frontmatter.firstResponseCheckedAt ?? ''),
+					lastResponseAt: String(frontmatter.lastResponseAt ?? ''),
+					lastResponseCheckedAt: String(frontmatter.lastResponseCheckedAt ?? ''),
 					labels: Array.isArray(frontmatter.labels) ? frontmatter.labels.map((label: unknown) => String(label)) : [],
 				issueTypeRaw: String(frontmatter.issueTypeRaw ?? ''),
 				requestKind: String(frontmatter.requestKind ?? 'unknown') as NormalizedIssueNote['requestKind'],

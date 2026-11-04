@@ -71,13 +71,13 @@ interface SyncState {
 	memberSyncProgress?: InternalMemberIndex['syncProgress'];
 }
 
-interface FirstResponseCandidate {
+interface CommentScanCandidate {
 	repoName: string;
 	note: NormalizedIssueNote;
 	noteIndex: number;
 }
 
-interface FirstResponseLoadResult {
+interface CommentScanResult {
 	notes: NormalizedIssueNote[];
 	failureCount: number;
 	failureExample: string;
@@ -91,6 +91,11 @@ export default class SyncService {
 	// could hide a late response forever; without the activity gate every sync would re-fetch
 	// comments for the whole unanswered backlog and trip the per-minute rate limit.
 	private static readonly FIRST_RESPONSE_STALE_MS = 24 * 60 * 60 * 1000;
+	// The 超期 clock follows the same activity gate, but with a longer staleness cap: it only
+	// needs to be right to the day, and a weekly re-verify bounds the damage if a host ever
+	// fails to bump updated_at for a comment. Verified on GitCode 2026-11-04: posting a
+	// comment moves the Issue's updated_at to the comment time.
+	private static readonly LAST_RESPONSE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
 	private readonly fs: Filesystem;
 	private readonly loader: GitlabLoader;
@@ -165,7 +170,7 @@ export default class SyncService {
 		const failedRepos: string[] = [];
 		const failedRepoSet = new Set<string>();
 		let issueStorageFailed = false;
-		let firstResponseFetchFailed = false;
+		let responseFetchFailed = false;
 
 		for (const [repoIndex, repoName] of repoNames.entries()) {
 			const percent = 12 + Math.round((repoIndex / Math.max(repoNames.length, 1)) * 43);
@@ -190,15 +195,15 @@ export default class SyncService {
 		const previousTrackedIssueKeys = normalizeStartMonth(previousLedgerState?.startMonth) === startMonth
 			? new Set(Object.keys(previousLedgerState?.serialByIssueKey ?? {}))
 			: new Set<string>();
-		const firstResponseCandidates: FirstResponseCandidate[] = [];
+		const commentScanCandidates: CommentScanCandidate[] = [];
 		const syncTimeMs = Date.parse(syncTime);
 		for (const {repoName, issues} of repoIssueBatches) {
 			for (const issue of issues) {
 				const note = this.normalizeIssue(issue, repoName, internalMembers, existingNotesByKey);
 				const existingNote = existingNotesByKey.get(this.buildIssueKey(note.sourceRepo, note.iid));
 				normalizedNotes.push(note);
-				if (this.shouldLoadFirstResponse(note, existingNote, previousTrackedIssueKeys, startMonth, syncTimeMs)) {
-					firstResponseCandidates.push({
+				if (this.shouldScanComments(note, existingNote, previousTrackedIssueKeys, startMonth, syncTimeMs)) {
+					commentScanCandidates.push({
 						repoName,
 						note,
 						noteIndex: normalizedNotes.length - 1,
@@ -207,16 +212,16 @@ export default class SyncService {
 			}
 		}
 
-		if (firstResponseCandidates.length > 0) {
-			this.reportProgress('issue-files', 58, `正在补充首次响应（${firstResponseCandidates.length} 条）`);
+		if (commentScanCandidates.length > 0) {
+			this.reportProgress('issue-files', 58, `正在补充回复时间（${commentScanCandidates.length} 条）`);
 		}
-		const firstResponseLoadResult = await this.loadFirstResponses(firstResponseCandidates, syncTime);
-		for (const [candidateIndex, note] of firstResponseLoadResult.notes.entries()) {
-			normalizedNotes[firstResponseCandidates[candidateIndex].noteIndex] = note;
+		const commentScanResult = await this.loadCommentScans(commentScanCandidates, syncTime);
+		for (const [candidateIndex, note] of commentScanResult.notes.entries()) {
+			normalizedNotes[commentScanCandidates[candidateIndex].noteIndex] = note;
 		}
-		if (firstResponseLoadResult.failureCount > 0) {
-			firstResponseFetchFailed = true;
-			const message = `Failed to load first responses for ${firstResponseLoadResult.failureCount} Issue(s): ${firstResponseLoadResult.failureExample}`;
+		if (commentScanResult.failureCount > 0) {
+			responseFetchFailed = true;
+			const message = `Failed to load issue responses for ${commentScanResult.failureCount} Issue(s): ${commentScanResult.failureExample}`;
 			warningMessages.push(message);
 			logger(message);
 		}
@@ -243,7 +248,7 @@ export default class SyncService {
 			}
 		}
 
-		let repositorySyncStatus: NonNullable<SyncState['repositorySyncStatus']> = failedRepos.length > 0 || issueStorageFailed || firstResponseFetchFailed
+		let repositorySyncStatus: NonNullable<SyncState['repositorySyncStatus']> = failedRepos.length > 0 || issueStorageFailed || responseFetchFailed
 			? 'degraded'
 			: 'success';
 		let reportWriteFailed = false;
@@ -302,6 +307,8 @@ export default class SyncService {
 				internalMemberDirectory: this.settings.internalMemberDirectory,
 				internalUserWhitelist: this.settings.internalUserWhitelist,
 				startMonth: this.settings.issueLedgerStartMonth,
+				overdueDays: this.settings.issueOverdueDays,
+				referenceTime: syncTime,
 			}, previousLedgerState);
 
 			// Persist serials before Excel so a retry cannot reallocate them, but retain the
@@ -548,7 +555,9 @@ export default class SyncService {
 		}
 	}
 
-	private shouldLoadFirstResponse(
+	// One comment scan feeds both metrics, so an Issue becomes a candidate when either the
+	// first-response backfill or the ledger's 超期 clock still needs fresh data.
+	private shouldScanComments(
 		note: NormalizedIssueNote,
 		existingNote: NormalizedIssueNote | undefined,
 		previouslyTrackedIssueKeys: Set<string>,
@@ -559,6 +568,16 @@ export default class SyncService {
 			return false;
 		}
 
+		return this.shouldLoadFirstResponse(note, existingNote, previouslyTrackedIssueKeys, nowMs)
+			|| this.shouldLoadLastResponse(note, nowMs);
+	}
+
+	private shouldLoadFirstResponse(
+		note: NormalizedIssueNote,
+		existingNote: NormalizedIssueNote | undefined,
+		previouslyTrackedIssueKeys: Set<string>,
+		nowMs: number,
+	) {
 		const issueKey = buildIssueKey(note);
 		const isClosed = note.state.trim().toLowerCase() === 'closed';
 		if (!isClosed) {
@@ -593,6 +612,28 @@ export default class SyncService {
 		return nowMs - checkedAtMs >= SyncService.FIRST_RESPONSE_STALE_MS;
 	}
 
+	// The 超期 clock only matters while an Issue is open, and only needs a re-scan when the
+	// Issue moved since the last scan (GitCode bumps updated_at on every comment, verified
+	// 2026-11-04) or that scan went stale. An empty lastResponseCheckedAt marks an Issue that
+	// predates this metric, so it is scanned once to backfill the last reply time.
+	private shouldLoadLastResponse(note: NormalizedIssueNote, nowMs: number): boolean {
+		if (note.state.trim().toLowerCase() === 'closed') {
+			return false;
+		}
+
+		const checkedAtMs = Date.parse(note.lastResponseCheckedAt);
+		if (!Number.isFinite(checkedAtMs)) {
+			return true;
+		}
+
+		const updatedAtMs = Date.parse(note.updatedAt);
+		if (Number.isFinite(updatedAtMs) && updatedAtMs > checkedAtMs) {
+			return true;
+		}
+
+		return nowMs - checkedAtMs >= SyncService.LAST_RESPONSE_STALE_MS;
+	}
+
 	private buildPreExcelLedgerState(
 		currentState: IssueLedgerSerialState,
 		previousState: IssueLedgerSerialState | null,
@@ -611,10 +652,10 @@ export default class SyncService {
 		};
 	}
 
-	private async loadFirstResponses(
-		candidates: FirstResponseCandidate[],
+	private async loadCommentScans(
+		candidates: CommentScanCandidate[],
 		syncTime: string,
-	): Promise<FirstResponseLoadResult> {
+	): Promise<CommentScanResult> {
 		if (candidates.length === 0) {
 			return {notes: [], failureCount: 0, failureExample: ''};
 		}
@@ -630,15 +671,19 @@ export default class SyncService {
 				const candidate = candidates[candidateIndex];
 
 				try {
-					const firstResponseAt = await this.loader.loadFirstOtherPersonResponseAt(
+					const responses = await this.loader.loadOtherPersonResponseTimestamps(
 						candidate.repoName,
 						candidate.note.iid,
 						candidate.note.authorUsername,
 					);
-						notes[candidateIndex] = {
-							...candidate.note,
-							firstResponseAt: firstResponseAt || candidate.note.firstResponseAt,
+					notes[candidateIndex] = {
+						...candidate.note,
+						// An empty scan result never erases recorded history: keep the previous
+						// value so a deleted comment page or a partial read cannot reset a clock.
+						firstResponseAt: responses.firstResponseAt || candidate.note.firstResponseAt,
 						firstResponseCheckedAt: syncTime,
+						lastResponseAt: responses.lastResponseAt || candidate.note.lastResponseAt,
+						lastResponseCheckedAt: syncTime,
 					};
 				} catch (error) {
 					failureCount += 1;
@@ -696,6 +741,8 @@ export default class SyncService {
 				internalMatchedBy: internalAuthor.internalMatchedBy,
 				firstResponseAt: existingNote?.firstResponseAt ?? '',
 				firstResponseCheckedAt: existingNote?.firstResponseCheckedAt ?? '',
+				lastResponseAt: existingNote?.lastResponseAt ?? '',
+				lastResponseCheckedAt: existingNote?.lastResponseCheckedAt ?? '',
 				labels: this.normalizeLabels(issue.labels),
 			issueTypeRaw: issue.issue_type ?? '',
 			requestKind,

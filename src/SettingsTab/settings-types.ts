@@ -23,6 +23,7 @@ export interface GitlabIssuesSettings {
 	internalUserWhitelist: string[];
 	internalMemberDirectory: Record<string, string>;
 	issueLedgerStartMonth: string;
+	issueOverdueDays: number;
 	classificationRules: ClassificationRules;
 	templateFile: string;
 	outputDir: string;
@@ -69,6 +70,7 @@ export interface SettingInput extends Setting {
 		| "internalUserWhitelist"
 		| "internalMemberDirectory"
 		| "issueLedgerStartMonth"
+		| "issueOverdueDays"
 		| "classificationRules"
 		| "issuesFolder"
 		| "metaFolder"

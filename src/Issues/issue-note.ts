@@ -19,6 +19,8 @@ export interface NormalizedIssueNote {
 	internalMatchedBy: InternalMatchSource;
 	firstResponseAt: string;
 	firstResponseCheckedAt: string;
+	lastResponseAt: string;
+	lastResponseCheckedAt: string;
 	labels: string[];
 	issueTypeRaw: string;
 	requestKind: RequestKind;
@@ -46,6 +48,8 @@ export function buildIssueNoteMarkdown(issue: NormalizedIssueNote): string {
 		`internalMatchedBy: ${quoteYamlString(issue.internalMatchedBy)}`,
 		`firstResponseAt: ${quoteYamlString(issue.firstResponseAt)}`,
 		`firstResponseCheckedAt: ${quoteYamlString(issue.firstResponseCheckedAt)}`,
+		`lastResponseAt: ${quoteYamlString(issue.lastResponseAt)}`,
+		`lastResponseCheckedAt: ${quoteYamlString(issue.lastResponseCheckedAt)}`,
 		renderLabels(issue.labels),
 		`issueTypeRaw: ${quoteYamlString(issue.issueTypeRaw)}`,
 		`requestKind: ${issue.requestKind}`,

@@ -6,7 +6,7 @@ import {GitCodeOrgRepository, Issue, IssueComment} from "./issue-types";
 import {GitlabIssuesSettings} from "../SettingsTab/settings-types";
 import {detectGitHost, getGitlabApiVersion} from "../SettingsTab/settings";
 import {logger} from "../utils/utils";
-import {findFirstOtherPersonResponseAt} from '../Issues/first-response';
+import {findOtherPersonResponseTimestamps, OtherPersonResponseTimestamps} from '../Issues/first-response';
 import {isInternalIssueAutoReplyComment} from '../Notifications/internal-issue-auto-reply';
 
 export default class GitlabLoader {
@@ -148,21 +148,30 @@ export default class GitlabLoader {
 		);
 	}
 
-	async loadFirstOtherPersonResponseAt(
+	/**
+	 * One comment scan yields both reply timestamps. Splitting them into two calls would double
+	 * the comment requests per Issue, which is exactly the budget that GitCode's 50-requests/min
+	 * limit and this plugin's own pacing are built around.
+	 */
+	async loadOtherPersonResponseTimestamps(
 		repoName: string,
 		issueIid: number,
 		issueAuthorUsername: string,
-	): Promise<string> {
+	): Promise<OtherPersonResponseTimestamps> {
 		const comments = await GitlabApi.loadAllPages<IssueComment>(
 			this.getIssueCommentsUrl(repoName, issueIid),
 			this.settings.gitlabToken,
 		);
 
-		return findFirstOtherPersonResponseAt(issueAuthorUsername, comments
+		return findOtherPersonResponseTimestamps(issueAuthorUsername, comments
 			// Drop the plugin's own auto-reply: it is posted with our token account (not the
 			// Issue author), so counting it would report the bot's "已收到" as the first human
-			// response and mask real 48h+ responsiveness.
-			.filter((comment) => !isInternalIssueAutoReplyComment(comment.body ?? comment.note))
+			// response and mask real 48h+ responsiveness — and it would restart the ledger's
+			// 超期 clock on every acknowledgement.
+			.filter((comment) => !isInternalIssueAutoReplyComment(
+				comment.body ?? comment.note,
+				this.settings.internalIssueAutoReplyTemplate,
+			))
 			.map((comment) => ({
 				authorUsername: comment.author?.username
 					?? comment.author?.login

@@ -8,6 +8,7 @@ import {
 	formatInternalIssueAutoReply,
 	getInternalIssueAutoReplyDueAt,
 	INTERNAL_ISSUE_AUTO_REPLY_TRACKING_VERSION,
+	isInternalIssueAutoReplyComment,
 	markInternalIssueAutoRepliesDelivered,
 	migrateInternalIssueAutoReplyState,
 	normalizeInternalIssueAutoReplyState,
@@ -33,6 +34,8 @@ function makeIssue(overrides: Partial<NormalizedIssueNote> = {}): NormalizedIssu
 		internalMatchedBy: 'org',
 		firstResponseAt: '',
 		firstResponseCheckedAt: '',
+		lastResponseAt: '',
+		lastResponseCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'unknown',
@@ -212,5 +215,36 @@ describe('internal Issue auto-reply state', () => {
 			pendingIssues: [],
 			deliveries: {},
 		});
+	});
+});
+
+describe('isInternalIssueAutoReplyComment', () => {
+	it('detects the plugin marker', () => {
+		expect(isInternalIssueAutoReplyComment(
+			'已收到，感谢反馈，我们会尽快跟进。\n\n<!-- issuetracker-auto-reply:CPF-KMP-CMP/docs#16 -->',
+		)).toBe(true);
+	});
+
+	it('detects an unmarked acknowledgement by its template text', () => {
+		// The 2026-10-29 bulk acknowledgement (139 Issues) was posted by a one-off script
+		// without the marker; only text matching keeps it out of the response metrics.
+		expect(isInternalIssueAutoReplyComment('已收到，感谢反馈，我们会尽快跟进。')).toBe(true);
+		expect(isInternalIssueAutoReplyComment('  已收到，感谢反馈，我们会尽快跟进。\n')).toBe(true);
+	});
+
+	it('detects a customized acknowledgement template', () => {
+		expect(isInternalIssueAutoReplyComment('机器人已受理，请稍候。', '机器人已受理')).toBe(true);
+		expect(isInternalIssueAutoReplyComment('已收到，感谢反馈，我们会尽快跟进。', '机器人已受理')).toBe(false);
+	});
+
+	it('keeps ordinary human replies', () => {
+		expect(isInternalIssueAutoReplyComment('looking into this')).toBe(false);
+		expect(isInternalIssueAutoReplyComment('')).toBe(false);
+		expect(isInternalIssueAutoReplyComment(null)).toBe(false);
+		expect(isInternalIssueAutoReplyComment(undefined)).toBe(false);
+	});
+
+	it('ignores an empty template instead of matching everything', () => {
+		expect(isInternalIssueAutoReplyComment('anything a human wrote', '')).toBe(false);
 	});
 });

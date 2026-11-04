@@ -25,6 +25,7 @@ describe('DEFAULT_SETTINGS', () => {
 			internalUserWhitelist: [],
 			internalMemberDirectory: {},
 			issueLedgerStartMonth: '',
+			issueOverdueDays: 14,
 			classificationRules: {
 				titlePrefixes: {
 					'[BUG]': 'bug',
@@ -219,6 +220,13 @@ describe('settings', () => {
 		expect(normalized.internalMemberDirectory).toEqual({Dev_A: '开发甲'});
 	});
 
+	it('accepts a positive overdue threshold and falls back to 14 days', () => {
+		expect(normalizeSettings({issueOverdueDays: 7}).issueOverdueDays).toBe(7);
+		expect(normalizeSettings({issueOverdueDays: 0}).issueOverdueDays).toBe(14);
+		expect(normalizeSettings({issueOverdueDays: -3}).issueOverdueDays).toBe(14);
+		expect(normalizeSettings({}).issueOverdueDays).toBe(14);
+	});
+
 	it('accepts a valid issue ledger start month and rejects invalid values', () => {
 		expect(normalizeSettings({issueLedgerStartMonth: '2026-05'}).issueLedgerStartMonth).toBe('2026-05');
 		expect(normalizeSettings({issueLedgerStartMonth: '2026-5'}).issueLedgerStartMonth).toBe('');
@@ -370,6 +378,14 @@ describe('settings', () => {
 				description: 'Only include issues created in this month or later. Use YYYY-MM; leave empty to include all dates.',
 				placeholder: '2026-07',
 				value: 'issueLedgerStartMonth',
+			},
+			{
+				title: 'Issue Overdue Threshold (days)',
+				description: 'An open Issue is marked overdue in the Excel ledger once no reply from someone other than the author landed within this many days. Bot acknowledgements never count; a never-answered Issue counts from its creation time. Defaults to 14.',
+				placeholder: '14',
+				value: 'issueOverdueDays',
+				modifier: 'number',
+				inputType: 'number',
 			},
 			{
 				title: 'Classification Rules',

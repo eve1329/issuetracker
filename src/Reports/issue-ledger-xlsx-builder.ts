@@ -8,6 +8,11 @@ interface ZipEntry {
 const encoder = new TextEncoder();
 const crcTable = createCrcTable();
 
+/** Zero-based column indexes inside ISSUE_LEDGER_HEADERS. */
+const LINK_COLUMN_INDEX = 2;
+const OVERDUE_COLUMN_INDEX = 14;
+const OVERDUE_STYLE_INDEX = 6;
+
 export function buildIssueLedgerXlsx(rows: IssueLedgerRow[]) {
 	const hyperlinks = rows
 		.map((row, index) => ({cellRef: `C${index + 2}`, target: row.url.trim()}))
@@ -83,38 +88,41 @@ function buildWorkbookRelationshipsXml() {
 function buildStylesXml() {
 	return xmlDocument(`
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="5">
+  <fonts count="6">
     <font><sz val="11"/><color theme="1"/><name val="Arial"/></font>
     <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
     <font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Arial"/></font>
     <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
     <font><u/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
+    <font><b/><sz val="11"/><color rgb="FF9C0006"/><name val="Arial"/></font>
   </fonts>
-  <fills count="4">
+  <fills count="5">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF1F4E78"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF7F1D1D"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
     <border><left style="thin"><color rgb="FFD9E2F3"/></left><right style="thin"><color rgb="FFD9E2F3"/></right><top style="thin"><color rgb="FFD9E2F3"/></top><bottom style="thin"><color rgb="FFD9E2F3"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="6">
+  <cellXfs count="7">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="4" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="5" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`);
 }
 
 function buildWorksheetXml(rows: IssueLedgerRow[], hyperlinks: Array<{cellRef: string; target: string}>) {
-	const columnWidths = [8, 42, 16, 18, 10, 10, 15, 18, 16, 18, 21, 21, 21];
+	const columnWidths = [8, 42, 16, 18, 10, 10, 15, 18, 16, 18, 21, 21, 21, 21, 12];
 	const columns = columnWidths
 		.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`)
 		.join('');
@@ -139,12 +147,14 @@ function buildWorksheetXml(rows: IssueLedgerRow[], hyperlinks: Array<{cellRef: s
 			row.createdAt,
 			row.firstResponseAt,
 			row.firstResponseDuration,
+			row.lastResponseAt,
+			row.overdue,
 		];
 		return `<row r="${rowNumber}" ht="30" customHeight="1">${values
 			.map((value, columnIndex) => buildInlineStringCell(
 				toCellReference(columnIndex + 1, rowNumber),
 				value,
-				columnIndex === 2 && row.url.trim() ? hyperlinkStyleIndex : cellStyleIndex,
+				resolveCellStyleIndex(columnIndex, row, cellStyleIndex, hyperlinkStyleIndex),
 			))
 			.join('')}</row>`;
 	}).join('');
@@ -158,10 +168,28 @@ function buildWorksheetXml(rows: IssueLedgerRow[], hyperlinks: Array<{cellRef: s
   <sheetFormatPr defaultRowHeight="20"/>
   <cols>${columns}</cols>
   <sheetData>${headerRow}${dataRows}</sheetData>
-  <autoFilter ref="A1:M${Math.max(rows.length + 1, 1)}"/>
+  <autoFilter ref="A1:${toColumnLetter(ISSUE_LEDGER_HEADERS.length)}${Math.max(rows.length + 1, 1)}"/>
   ${hyperlinkXml}
   <pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
 </worksheet>`);
+}
+
+/** The 链接 column keeps its hyperlink style; an overdue 超期 cell gets the alert style. */
+function resolveCellStyleIndex(
+	columnIndex: number,
+	row: IssueLedgerRow,
+	cellStyleIndex: number,
+	hyperlinkStyleIndex: number,
+) {
+	if (columnIndex === LINK_COLUMN_INDEX && row.url.trim()) {
+		return hyperlinkStyleIndex;
+	}
+
+	if (columnIndex === OVERDUE_COLUMN_INDEX && row.isOverdue) {
+		return OVERDUE_STYLE_INDEX;
+	}
+
+	return cellStyleIndex;
 }
 
 function buildSheetRelationshipsXml(hyperlinks: Array<{cellRef: string; target: string}>) {
@@ -188,6 +216,10 @@ function buildInlineStringCell(reference: string, value: string, styleIndex: num
 }
 
 function toCellReference(column: number, row: number) {
+	return `${toColumnLetter(column)}${row}`;
+}
+
+function toColumnLetter(column: number) {
 	let value = column;
 	let letters = '';
 	while (value > 0) {
@@ -195,7 +227,7 @@ function toCellReference(column: number, row: number) {
 		letters = String.fromCharCode(65 + remainder) + letters;
 		value = Math.floor((value - 1) / 26);
 	}
-	return `${letters}${row}`;
+	return letters;
 }
 
 function xmlDocument(content: string) {

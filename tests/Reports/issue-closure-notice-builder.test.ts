@@ -23,6 +23,8 @@ function makeIssue(overrides: Partial<NormalizedIssueNote> = {}): NormalizedIssu
 		internalMatchedBy: 'none',
 		firstResponseAt: '',
 		firstResponseCheckedAt: '',
+		lastResponseAt: '',
+		lastResponseCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'bug',
