@@ -1,0 +1,28 @@
+src/GitlabLoader/gitlab-loader.ts
+  s_e8a69c694226a3::t_6289abe8594ce4 9,151-156,160,166,169-174
+src/Issues/issue-note.ts
+  s_e8a69c694226a3::t_6193a78a4818d7 22-23,51-52
+src/Notifications/internal-issue-auto-reply.ts
+  s_e8a69c694226a3::t_3710c1b23fda5f 18-23,25-39
+src/filesystem.ts
+  s_e8a69c694226a3::t_89ed2ce1febf4d 280-281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "cc89b498bb8b0edf49d372b7307e87f5e2ffd23b",
+  "prompts": {},
+  "sessions": {
+    "s_e8a69c694226a3": {
+      "agent_id": {
+        "tool": "workbuddy",
+        "id": "4e382fa7-11b3-49dd-8543-014b486f8ac8",
+        "model": "glm-5-3-260814"
+      },
+      "human_author": "EvElynn <yangming168@h-partners.com>",
+      "total_additions": 0,
+      "total_deletions": 0,
+      "overridden_lines": 0
+    }
+  }
+}
