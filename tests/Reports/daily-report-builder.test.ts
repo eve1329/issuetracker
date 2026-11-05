@@ -22,6 +22,8 @@ function makeIssue(partial: Partial<NormalizedIssueNote>): NormalizedIssueNote {
 		firstResponseCheckedAt: '',
 		lastResponseAt: '',
 		lastResponseCheckedAt: '',
+		firstAutoReplyAt: '',
+		autoReplyCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'bug',

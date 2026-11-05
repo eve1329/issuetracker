@@ -6,7 +6,7 @@ import {GitCodeOrgRepository, Issue, IssueComment} from "./issue-types";
 import {GitlabIssuesSettings} from "../SettingsTab/settings-types";
 import {detectGitHost, getGitlabApiVersion} from "../SettingsTab/settings";
 import {logger} from "../utils/utils";
-import {findOtherPersonResponseTimestamps, OtherPersonResponseTimestamps} from '../Issues/first-response';
+import {findIssueResponseTimestamps, IssueResponseTimestamps} from '../Issues/first-response';
 import {isInternalIssueAutoReplyComment} from '../Notifications/internal-issue-auto-reply';
 
 export default class GitlabLoader {
@@ -149,29 +149,22 @@ export default class GitlabLoader {
 	}
 
 	/**
-	 * One comment scan yields both reply timestamps. Splitting them into two calls would double
-	 * the comment requests per Issue, which is exactly the budget that GitCode's 50-requests/min
-	 * limit and this plugin's own pacing are built around.
+	 * One comment scan yields the human reply window and the robot's acknowledgement time.
+	 * Splitting them into two calls would double the comment requests per Issue, which is exactly
+	 * the budget that GitCode's 50-requests/min limit and this plugin's own pacing are built
+	 * around.
 	 */
-	async loadOtherPersonResponseTimestamps(
+	async loadIssueResponseTimestamps(
 		repoName: string,
 		issueIid: number,
 		issueAuthorUsername: string,
-	): Promise<OtherPersonResponseTimestamps> {
+	): Promise<IssueResponseTimestamps> {
 		const comments = await GitlabApi.loadAllPages<IssueComment>(
 			this.getIssueCommentsUrl(repoName, issueIid),
 			this.settings.gitlabToken,
 		);
 
-		return findOtherPersonResponseTimestamps(issueAuthorUsername, comments
-			// Drop the plugin's own auto-reply: it is posted with our token account (not the
-			// Issue author), so counting it would report the bot's "已收到" as the first human
-			// response and mask real 48h+ responsiveness — and it would restart the ledger's
-			// 超期 clock on every acknowledgement.
-			.filter((comment) => !isInternalIssueAutoReplyComment(
-				comment.body ?? comment.note,
-				this.settings.internalIssueAutoReplyTemplate,
-			))
+		return findIssueResponseTimestamps(issueAuthorUsername, comments
 			.map((comment) => ({
 				authorUsername: comment.author?.username
 					?? comment.author?.login
@@ -180,6 +173,15 @@ export default class GitlabLoader {
 					?? '',
 				createdAt: comment.created_at ?? '',
 				isSystem: Boolean(comment.system),
+				// Tag the plugin's own auto-reply instead of dropping it. It is posted with our
+				// token account (not the Issue author), so counting it as a reply would report the
+				// bot's "已收到" as the first human response, mask real 48h+ responsiveness and
+				// restart the ledger's 超期 clock — yet its timestamp is exactly what the ledger's
+				// 机器人响应时间 column has to show, so it must survive the scan.
+				isAutoReply: isInternalIssueAutoReplyComment(
+					comment.body ?? comment.note,
+					this.settings.internalIssueAutoReplyTemplate,
+				),
 			})));
 	}
 

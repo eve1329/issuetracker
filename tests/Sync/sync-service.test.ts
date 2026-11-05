@@ -20,7 +20,7 @@ const mockReadIssueNotes = jest.fn();
 const mockPurgeIssueNotes = jest.fn();
 const mockListMarkdownFileBasenames = jest.fn();
 const mockLoadRepoIssues = jest.fn();
-const mockLoadOtherPersonResponseTimestamps = jest.fn();
+const mockLoadIssueResponseTimestamps = jest.fn();
 const mockLoadInternalMemberIndex = jest.fn();
 const mockResolveRepoNames = jest.fn();
 
@@ -39,7 +39,7 @@ jest.spyOn(FilesystemModule, "default").mockImplementation(() => ({
 
 jest.spyOn(GitlabLoaderModule, "default").mockImplementation(() => ({
 	loadRepoIssues: mockLoadRepoIssues,
-	loadOtherPersonResponseTimestamps: mockLoadOtherPersonResponseTimestamps,
+	loadIssueResponseTimestamps: mockLoadIssueResponseTimestamps,
 	resolveRepoNames: mockResolveRepoNames,
 }) as any);
 
@@ -214,6 +214,8 @@ function makePersistedIssueNote(overrides: Partial<NormalizedIssueNote> = {}): N
 		firstResponseCheckedAt: '',
 		lastResponseAt: '',
 		lastResponseCheckedAt: '',
+		firstAutoReplyAt: '',
+		autoReplyCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'bug',
@@ -239,7 +241,7 @@ describe('SyncService', () => {
 		mockPurgeIssueNotes.mockReset();
 		mockListMarkdownFileBasenames.mockReset();
 		mockLoadRepoIssues.mockReset();
-		mockLoadOtherPersonResponseTimestamps.mockReset();
+		mockLoadIssueResponseTimestamps.mockReset();
 		mockLoadInternalMemberIndex.mockReset();
 		mockResolveRepoNames.mockReset();
 		mockEnsureFolders.mockResolvedValue(undefined);
@@ -252,7 +254,7 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([]);
 		mockPurgeIssueNotes.mockResolvedValue(undefined);
 		mockListMarkdownFileBasenames.mockResolvedValue([]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValue({firstResponseAt: '', lastResponseAt: ''});
+		mockLoadIssueResponseTimestamps.mockResolvedValue({firstResponseAt: '', lastResponseAt: '', firstAutoReplyAt: ''});
 		mockLoadInternalMemberIndex.mockResolvedValue(makeInternalMemberLoadResult());
 		mockResolveRepoNames.mockImplementation(async () => ['repo-a']);
 	});
@@ -546,7 +548,7 @@ describe('SyncService', () => {
 		});
 		mockLoadRepoIssues.mockResolvedValueOnce([internalIssue]);
 		// Simulate a GitCode 429 while backfilling the first-response comments.
-		mockLoadOtherPersonResponseTimestamps.mockRejectedValue(
+		mockLoadIssueResponseTimestamps.mockRejectedValue(
 			new Error('429 The number of times the user invokes this API is too large.'),
 		);
 
@@ -645,14 +647,14 @@ describe('SyncService', () => {
 				references: {short: '#79', relative: '#79', full: 'CPF-KMP-CMP/repo-a#79'},
 			}),
 		]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
 		});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				iid: 78,
@@ -670,13 +672,14 @@ describe('SyncService', () => {
 			firstResponseAt: '',
 			firstResponseCheckedAt: '2026-06-17T11:30:00.000Z', // 30 min before now, no new activity
 			lastResponseCheckedAt: '2026-06-17T11:30:00.000Z',
+			autoReplyCheckedAt: '2026-06-17T11:30:00.000Z',
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T10:05:00.000Z'})]);
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).not.toHaveBeenCalled();
+		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
 	});
 
 	it('re-checks an unanswered open Issue when it has new activity since the last check', async () => {
@@ -689,11 +692,11 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		// updated_at 19:30+08:00 == 11:30Z, newer than the 11:00Z last check.
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({firstResponseAt: '', lastResponseAt: ''});
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({firstResponseAt: '', lastResponseAt: ''});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
 	});
 
 	it('re-checks an unanswered open Issue when the last check is older than a day even without activity', async () => {
@@ -705,11 +708,11 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-16T10:00:00.000Z'})]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({firstResponseAt: '', lastResponseAt: ''});
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({firstResponseAt: '', lastResponseAt: ''});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
 	});
 
 	it('backfills the last reply time for an open Issue that predates the overdue metric', async () => {
@@ -723,14 +726,14 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T11:20:00+08:00',
 		});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				firstResponseAt: '2026-06-17T10:30:00+08:00',
@@ -748,6 +751,7 @@ describe('SyncService', () => {
 			firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			autoReplyCheckedAt: '2026-06-17T11:00:00.000Z',
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		// updated_at 10:05+08:00 == 02:05Z, older than the 11:00Z scan.
@@ -755,7 +759,7 @@ describe('SyncService', () => {
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).not.toHaveBeenCalled();
+		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
 	});
 
 	it('re-scans an answered open Issue when new activity bumps updated_at', async () => {
@@ -770,14 +774,14 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		// updated_at 19:30+08:00 == 11:30Z, newer than the 11:00Z scan.
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T19:25:00+08:00',
 		});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({lastResponseAt: '2026-06-17T19:25:00+08:00'}),
 		]);
@@ -794,14 +798,118 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-09T10:00:00.000Z'})]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
 			firstResponseAt: '2026-06-10T10:30:00+08:00',
 			lastResponseAt: '2026-06-10T10:30:00+08:00',
 		});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+	});
+
+	it('backfills the robot acknowledgement time for an open Issue that predates the column', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		const existingNote = makePersistedIssueNote({
+			state: 'opened',
+			firstResponseAt: '2026-06-17T10:30:00+08:00',
+			firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			lastResponseAt: '2026-06-17T10:30:00+08:00',
+			lastResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			firstAutoReplyAt: '',
+			autoReplyCheckedAt: '',
+		});
+		mockReadIssueNotes.mockResolvedValue([existingNote]);
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+			firstResponseAt: '2026-06-17T10:30:00+08:00',
+			lastResponseAt: '2026-06-17T10:30:00+08:00',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+		});
+
+		await new SyncService(mockApp, settings).run();
+
+		// One extra scan for the backfill round, and it feeds all three metrics at once.
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+				autoReplyCheckedAt: '2026-06-17T12:00:00.000Z',
+				lastResponseAt: '2026-06-17T10:30:00+08:00',
+			}),
+		]);
+	});
+
+	it('records a scanned Issue the bot never acknowledged without re-queueing it forever', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		const existingNote = makePersistedIssueNote({
+			state: 'opened',
+			firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			lastResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			autoReplyCheckedAt: '',
+		});
+		mockReadIssueNotes.mockResolvedValue([existingNote]);
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+			firstResponseAt: '',
+			lastResponseAt: '',
+			firstAutoReplyAt: '',
+		});
+
+		await new SyncService(mockApp, settings).run();
+
+		// The gate is the checked timestamp, not the empty value: an Issue with no ack must not
+		// come back as a candidate on every sync.
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				firstAutoReplyAt: '',
+				autoReplyCheckedAt: '2026-06-17T12:00:00.000Z',
+			}),
+		]);
+	});
+
+	it('re-scans the robot column when new activity bumps updated_at', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		const existingNote = makePersistedIssueNote({
+			state: 'opened',
+			firstResponseAt: '2026-06-17T10:30:00+08:00',
+			firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			lastResponseAt: '2026-06-17T10:30:00+08:00',
+			lastResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			firstAutoReplyAt: '',
+			autoReplyCheckedAt: '2026-06-17T11:00:00.000Z',
+		});
+		mockReadIssueNotes.mockResolvedValue([existingNote]);
+		// updated_at 19:30+08:00 == 11:30Z, newer than the 11:00Z scan: the bot just acked.
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+			firstResponseAt: '2026-06-17T10:30:00+08:00',
+			lastResponseAt: '2026-06-17T10:30:00+08:00',
+			firstAutoReplyAt: '2026-06-17T19:25:00+08:00',
+		});
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({firstAutoReplyAt: '2026-06-17T19:25:00+08:00'}),
+		]);
+	});
+
+	it('never scans a closed Issue for the robot acknowledgement time', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		const existingNote = makePersistedIssueNote({
+			state: 'closed',
+			firstResponseAt: '2026-06-17T10:30:00+08:00',
+			firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			lastResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			autoReplyCheckedAt: '',
+		});
+		mockReadIssueNotes.mockResolvedValue([existingNote]);
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
 	});
 
 	it('skips comment requests for a first-seen historical closed Issue', async () => {
@@ -810,7 +918,7 @@ describe('SyncService', () => {
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).not.toHaveBeenCalled();
+		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
 	});
 
 	it('checks a tracked Issue once more when it transitions from open to closed', async () => {
@@ -831,14 +939,14 @@ describe('SyncService', () => {
 		));
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
-		mockLoadOtherPersonResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
 		});
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadOtherPersonResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				state: 'closed',
@@ -866,7 +974,7 @@ describe('SyncService', () => {
 		));
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
-		mockLoadOtherPersonResponseTimestamps.mockRejectedValueOnce(new Error('comments unavailable'));
+		mockLoadIssueResponseTimestamps.mockRejectedValueOnce(new Error('comments unavailable'));
 
 		const result = await new SyncService(mockApp, settings).run();
 

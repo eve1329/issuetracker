@@ -190,9 +190,10 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T10:00:00+08:00', author: {username: 'reviewer_c'}},
 		]);
 
-		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
 			firstResponseAt: '2026-06-17T09:45:00+08:00',
 			lastResponseAt: '2026-06-17T10:00:00+08:00',
+			firstAutoReplyAt: '',
 		});
 		expect(mockLoadAllPages).toHaveBeenCalledWith(
 			'https://gitcode.com/api/v5/repos/CPF-KMP-CMP/docs/issues/16/comments',
@@ -200,7 +201,7 @@ describe('GitlabLoader', () => {
 		);
 	});
 
-	it('ignores the plugin auto-reply comment when computing both response timestamps', async () => {
+	it('keeps the plugin auto-reply out of the human metric but reports its own timestamp', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
@@ -210,13 +211,14 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
 		]);
 
-		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
 			firstResponseAt: '2026-06-17T09:45:00+08:00',
 			lastResponseAt: '2026-06-17T09:45:00+08:00',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
 		});
 	});
 
-	it('ignores an acknowledgement posted without the auto-reply marker', async () => {
+	it('reports an acknowledgement posted without the auto-reply marker as the robot reply', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
@@ -226,13 +228,14 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
 		]);
 
-		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
 			firstResponseAt: '2026-06-17T09:45:00+08:00',
 			lastResponseAt: '2026-06-17T09:45:00+08:00',
+			firstAutoReplyAt: '2026-10-29T15:00:00+08:00',
 		});
 	});
 
-	it('honours a customized auto-reply template when filtering acknowledgements', async () => {
+	it('honours a customized auto-reply template when tagging acknowledgements', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		const defaultTemplate = mockSettings.internalIssueAutoReplyTemplate;
@@ -243,25 +246,27 @@ describe('GitlabLoader', () => {
 		]);
 
 		try {
-			await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+			await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
 				firstResponseAt: '2026-06-17T09:45:00+08:00',
 				lastResponseAt: '2026-06-17T09:45:00+08:00',
+				firstAutoReplyAt: '2026-10-29T15:00:00+08:00',
 			});
 		} finally {
 			mockSettings.internalIssueAutoReplyTemplate = defaultTemplate;
 		}
 	});
 
-	it('returns empty response timestamps when only the plugin auto-reply exists', async () => {
+	it('returns empty human timestamps and the robot time when only the auto-reply exists', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
 			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'vin_chen'}, body: '已收到\n\n<!-- issuetracker-auto-reply:CPF-KMP-CMP/docs#16 -->'},
 		]);
 
-		await expect(gitlabLoader.loadOtherPersonResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
 			firstResponseAt: '',
 			lastResponseAt: '',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
 		});
 	});
 

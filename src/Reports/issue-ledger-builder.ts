@@ -48,6 +48,9 @@ export interface IssueLedgerRow {
 	name: string;
 	personnelType: '内部' | '外部伙伴';
 	department: string;
+	/** When the plugin's bot acknowledged the Issue; kept apart from the human first response. */
+	robotResponseAt: string;
+	robotResponseDuration: string;
 	firstResponseAt: string;
 	firstResponseDuration: string;
 	lastResponseAt: string;
@@ -79,6 +82,8 @@ export const ISSUE_LEDGER_HEADERS = [
 	'姓名',
 	'公司部门',
 	'创建时间',
+	'机器人响应时间',
+	'机器人响应时长',
 	'首次响应时间',
 	'首次响应时长',
 	'最后回复时间',
@@ -215,6 +220,10 @@ function buildRow(
 	// Tolerate a note written before this metric existed (or hand-edited in the vault): one
 	// malformed note must not take down the whole ledger write and mark the sync degraded.
 	const repliesScanned = Boolean((issue.lastResponseCheckedAt ?? '').trim());
+	// The robot acknowledgement column carries the same honesty rule: a note written before the
+	// column existed has never been scanned for acks, and "无机器人回复" there would state a fact
+	// nobody checked. Only a completed scan of a still-open Issue may say so.
+	const autoReplyScanned = Boolean((issue.autoReplyCheckedAt ?? '').trim());
 	const overdueStatus = resolveIssueOverdueStatus(
 		{
 			state: issue.state,
@@ -237,8 +246,14 @@ function buildRow(
 		name: personnelType === '内部' ? (directoryName || issue.authorName).trim() : '',
 		personnelType,
 		department: '',
+		robotResponseAt: formatRobotResponseCell(
+			issue.createdAt,
+			issue.firstAutoReplyAt,
+			autoReplyScanned && overdueStatus.isOpen,
+		),
+		robotResponseDuration: formatResponseDuration(issue.createdAt, issue.firstAutoReplyAt),
 		firstResponseAt: formatResponseTimestamp(issue.createdAt, issue.firstResponseAt),
-		firstResponseDuration: formatFirstResponseDuration(issue.createdAt, issue.firstResponseAt),
+		firstResponseDuration: formatResponseDuration(issue.createdAt, issue.firstResponseAt),
 		lastResponseAt: formatLastResponseCell(
 			issue.createdAt,
 			issue.lastResponseAt,
@@ -320,6 +335,16 @@ function formatLastResponseCell(createdAt: string, lastResponseAt: string | unde
 	return formatResponseTimestamp(createdAt, lastResponseAt) || (neverAnswered ? '从未回复' : '');
 }
 
+/**
+ * Same rule as the last-reply cell, on the robot side: a scanned open Issue the bot never
+ * acknowledged says so explicitly — an empty cell would be indistinguishable from "not scanned
+ * yet", and this ledger is read as an accountability record. Unscanned and closed Issues stay
+ * blank, because "无机器人回复" there would be a guess presented as a fact.
+ */
+function formatRobotResponseCell(createdAt: string, firstAutoReplyAt: string | undefined, neverAcknowledged: boolean) {
+	return formatResponseTimestamp(createdAt, firstAutoReplyAt) || (neverAcknowledged ? '无机器人回复' : '');
+}
+
 function formatOverdueLabel(
 	status: {isOpen: boolean; isOverdue: boolean; daysOverdue: number},
 	repliesScanned: boolean,
@@ -340,8 +365,12 @@ function resolveReferenceTime(referenceTime: string | undefined) {
 	return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
-function formatFirstResponseDuration(createdAt: string, firstResponseAt: string | undefined) {
-	const normalizedResponseAt = firstResponseAt?.trim() ?? '';
+/**
+ * Creation-to-reply elapsed time, shared by the robot and the human columns so both are rounded
+ * and rendered identically and can be compared cell by cell.
+ */
+function formatResponseDuration(createdAt: string, responseAt: string | undefined) {
+	const normalizedResponseAt = responseAt?.trim() ?? '';
 	if (!normalizedResponseAt) {
 		return '';
 	}

@@ -15,6 +15,8 @@ function makeRow(overrides: Partial<IssueLedgerRow> = {}): IssueLedgerRow {
 		name: 'Partner A',
 		personnelType: '外部伙伴',
 		department: '',
+		robotResponseAt: '',
+		robotResponseDuration: '',
 		firstResponseAt: '',
 		firstResponseDuration: '',
 		lastResponseAt: '',
@@ -64,7 +66,27 @@ describe('buildIssueLedgerXlsx', () => {
 		expect(text).toContain('超期');
 		expect(text).toContain('2026/9/10 09:00:00');
 		expect(text).toContain('超期41天');
-		expect(text).toContain('<autoFilter ref="A1:O2"/>');
+		expect(text).toContain('<autoFilter ref="A1:Q2"/>');
+	});
+
+	it('puts the robot acknowledgement columns between creation time and the human first response', () => {
+		const text = new TextDecoder().decode(buildIssueLedgerXlsx([
+			makeRow({
+				robotResponseAt: '2026/9/2 09:00:00',
+				robotResponseDuration: '1天0小时0分钟',
+				firstResponseAt: '2026/9/10 09:00:00',
+				firstResponseDuration: '9天0小时0分钟',
+			}),
+		]));
+
+		// L/M are the robot pair; the human metric keeps its own two columns at N/O so the two
+		// response times can never be read as one number.
+		expect(text).toContain('<c r="L1" s="1" t="inlineStr"><is><t>机器人响应时间</t></is></c>');
+		expect(text).toContain('<c r="M1" s="1" t="inlineStr"><is><t>机器人响应时长</t></is></c>');
+		expect(text).toContain('<c r="N1" s="1" t="inlineStr"><is><t>首次响应时间</t></is></c>');
+		expect(text).toContain('<c r="L2" s="3" t="inlineStr"><is><t>2026/9/2 09:00:00</t></is></c>');
+		expect(text).toContain('<c r="M2" s="3" t="inlineStr"><is><t>1天0小时0分钟</t></is></c>');
+		expect(text).toContain('<c r="N2" s="3" t="inlineStr"><is><t>2026/9/10 09:00:00</t></is></c>');
 	});
 
 	it('highlights an overdue cell with the alert style', () => {
@@ -74,15 +96,15 @@ describe('buildIssueLedgerXlsx', () => {
 
 		expect(text).toContain('fgColor rgb="FFFFC7CE"');
 		expect(text).toContain('<color rgb="FF9C0006"/>');
-		expect(text).toContain('<c r="O2" s="6"');
+		expect(text).toContain('<c r="Q2" s="6"');
 		// The neighbouring last-reply cell keeps the ordinary row style.
-		expect(text).toContain('<c r="N2" s="3"');
+		expect(text).toContain('<c r="P2" s="3"');
 	});
 
 	it('keeps the ordinary style when the Issue is not overdue', () => {
 		const text = new TextDecoder().decode(buildIssueLedgerXlsx([makeRow({overdue: '未超期'})]));
 
-		expect(text).toContain('<c r="O2" s="3"');
+		expect(text).toContain('<c r="Q2" s="3"');
 		expect(text).toContain('未超期');
 	});
 });

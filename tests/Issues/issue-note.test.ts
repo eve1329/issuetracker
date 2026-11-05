@@ -22,6 +22,8 @@ describe('buildIssueNoteMarkdown', () => {
 			firstResponseCheckedAt: '2026-06-17T10:00:00+08:00',
 			lastResponseAt: '2026-06-17T09:50:00+08:00',
 			lastResponseCheckedAt: '2026-06-17T10:00:00+08:00',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+			autoReplyCheckedAt: '2026-06-17T10:00:00+08:00',
 			labels: ['P1', 'login'],
 			issueTypeRaw: 'issue',
 			requestKind: 'bug',
@@ -48,6 +50,8 @@ describe('buildIssueNoteMarkdown', () => {
 		expect(markdown).toContain('firstResponseCheckedAt: "2026-06-17T10:00:00+08:00"');
 		expect(markdown).toContain('lastResponseAt: "2026-06-17T09:50:00+08:00"');
 		expect(markdown).toContain('lastResponseCheckedAt: "2026-06-17T10:00:00+08:00"');
+		expect(markdown).toContain('firstAutoReplyAt: "2026-06-17T09:20:00+08:00"');
+		expect(markdown).toContain('autoReplyCheckedAt: "2026-06-17T10:00:00+08:00"');
 		expect(markdown).toContain('labels:\n  - "P1"\n  - "login"');
 		expect(markdown).toContain('issueTypeRaw: "issue"');
 		expect(markdown).toContain('requestKind: bug');

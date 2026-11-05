@@ -10,7 +10,7 @@ const crcTable = createCrcTable();
 
 /** Zero-based column indexes inside ISSUE_LEDGER_HEADERS. */
 const LINK_COLUMN_INDEX = 2;
-const OVERDUE_COLUMN_INDEX = 14;
+const OVERDUE_COLUMN_INDEX = 16;
 const OVERDUE_STYLE_INDEX = 6;
 
 export function buildIssueLedgerXlsx(rows: IssueLedgerRow[]) {
@@ -122,7 +122,9 @@ function buildStylesXml() {
 }
 
 function buildWorksheetXml(rows: IssueLedgerRow[], hyperlinks: Array<{cellRef: string; target: string}>) {
-	const columnWidths = [8, 42, 16, 18, 10, 10, 15, 18, 16, 18, 21, 21, 21, 21, 12];
+	// One width per header, in header order: 机器人响应时间 / 机器人响应时长 sit between 创建时间
+	// and 首次响应时间, so the two acknowledgement columns reuse the timestamp column's width.
+	const columnWidths = [8, 42, 16, 18, 10, 10, 15, 18, 16, 18, 21, 21, 21, 21, 21, 21, 12];
 	const columns = columnWidths
 		.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`)
 		.join('');
@@ -145,6 +147,8 @@ function buildWorksheetXml(rows: IssueLedgerRow[], hyperlinks: Array<{cellRef: s
 			row.name,
 			row.department,
 			row.createdAt,
+			row.robotResponseAt,
+			row.robotResponseDuration,
 			row.firstResponseAt,
 			row.firstResponseDuration,
 			row.lastResponseAt,

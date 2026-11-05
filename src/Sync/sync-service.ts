@@ -555,8 +555,9 @@ export default class SyncService {
 		}
 	}
 
-	// One comment scan feeds both metrics, so an Issue becomes a candidate when either the
-	// first-response backfill or the ledger's 超期 clock still needs fresh data.
+	// One comment scan feeds every reply metric, so an Issue becomes a candidate when the
+	// first-response backfill, the ledger's 超期 clock, or the robot acknowledgement column still
+	// needs fresh data. Adding a metric must never add a second scan of the same comments.
 	private shouldScanComments(
 		note: NormalizedIssueNote,
 		existingNote: NormalizedIssueNote | undefined,
@@ -569,7 +570,8 @@ export default class SyncService {
 		}
 
 		return this.shouldLoadFirstResponse(note, existingNote, previouslyTrackedIssueKeys, nowMs)
-			|| this.shouldLoadLastResponse(note, nowMs);
+			|| this.shouldLoadLastResponse(note, nowMs)
+			|| this.shouldLoadAutoReply(note, nowMs);
 	}
 
 	private shouldLoadFirstResponse(
@@ -634,6 +636,30 @@ export default class SyncService {
 		return nowMs - checkedAtMs >= SyncService.LAST_RESPONSE_STALE_MS;
 	}
 
+	// The robot acknowledgement time is a historical fact, so it follows the 超期 clock's gating:
+	// closed Issues are never scanned, an empty autoReplyCheckedAt marks an Issue that predates
+	// this column and is scanned once to backfill it, and afterwards only new activity (GitCode
+	// bumps updated_at when the bot posts) or a stale scan re-opens it. Gating on the recorded
+	// value instead of this timestamp would re-queue every Issue the bot never acknowledged, on
+	// every sync, forever — the failure mode that once burst through the 50-requests/min limit.
+	private shouldLoadAutoReply(note: NormalizedIssueNote, nowMs: number): boolean {
+		if (note.state.trim().toLowerCase() === 'closed') {
+			return false;
+		}
+
+		const checkedAtMs = Date.parse(note.autoReplyCheckedAt ?? '');
+		if (!Number.isFinite(checkedAtMs)) {
+			return true;
+		}
+
+		const updatedAtMs = Date.parse(note.updatedAt);
+		if (Number.isFinite(updatedAtMs) && updatedAtMs > checkedAtMs) {
+			return true;
+		}
+
+		return nowMs - checkedAtMs >= SyncService.LAST_RESPONSE_STALE_MS;
+	}
+
 	private buildPreExcelLedgerState(
 		currentState: IssueLedgerSerialState,
 		previousState: IssueLedgerSerialState | null,
@@ -671,7 +697,7 @@ export default class SyncService {
 				const candidate = candidates[candidateIndex];
 
 				try {
-					const responses = await this.loader.loadOtherPersonResponseTimestamps(
+					const responses = await this.loader.loadIssueResponseTimestamps(
 						candidate.repoName,
 						candidate.note.iid,
 						candidate.note.authorUsername,
@@ -684,6 +710,11 @@ export default class SyncService {
 						firstResponseCheckedAt: syncTime,
 						lastResponseAt: responses.lastResponseAt || candidate.note.lastResponseAt,
 						lastResponseCheckedAt: syncTime,
+						// `?? ''` also covers notes written before this column existed.
+						firstAutoReplyAt: responses.firstAutoReplyAt
+							|| candidate.note.firstAutoReplyAt
+							|| '',
+						autoReplyCheckedAt: syncTime,
 					};
 				} catch (error) {
 					failureCount += 1;
@@ -743,6 +774,8 @@ export default class SyncService {
 				firstResponseCheckedAt: existingNote?.firstResponseCheckedAt ?? '',
 				lastResponseAt: existingNote?.lastResponseAt ?? '',
 				lastResponseCheckedAt: existingNote?.lastResponseCheckedAt ?? '',
+				firstAutoReplyAt: existingNote?.firstAutoReplyAt ?? '',
+				autoReplyCheckedAt: existingNote?.autoReplyCheckedAt ?? '',
 				labels: this.normalizeLabels(issue.labels),
 			issueTypeRaw: issue.issue_type ?? '',
 			requestKind,

@@ -2,6 +2,13 @@
 
 All notable changes to this local IssueTracker fork are documented in this file.
 
+## 0.2.18 - 2026-11-05
+
+- Split the robot's acknowledgement from the human first response in the Excel ledger: the new 机器人响应时间 and 机器人响应时长 columns sit between 创建时间 and 首次响应时间, so a bot "已收到" is visible as its own fact instead of only being invisible. 首次响应时间 keeps its meaning — the first non-robot reply from someone other than the Issue author — and the ledger grew from 15 to 17 columns.
+- Tag acknowledgement comments by content on both channels (the auto-reply marker and the configured template text) during the same single comment scan that already yields the first and last human reply, so the new columns cost no extra API request per Issue.
+- Persist `firstAutoReplyAt` / `autoReplyCheckedAt` in the Issue frontmatter. Open Issues are scanned once to backfill the new field and afterwards only when `updated_at` moved or the previous scan is older than 7 days; closed Issues are never scanned for it and their cells stay blank.
+- Label a scanned open Issue the bot never acknowledged as `无机器人回复`, and leave the cell blank while an Issue has not been scanned for acknowledgements yet, so one empty cell never mixes "not checked" with "confirmed none".
+
 ## 0.2.17 - 2026-11-04
 
 - Mark open Issues as 超期 (overdue) in the Excel ledger once no reply from someone other than the author landed within the threshold (default 14 days), counted from the last such reply — or from the creation time when nobody ever replied. Adds the 最后回复时间 and 超期 columns (`超期N天` / `超期` / `未超期`), labels a scanned open Issue with no reply as `从未回复` instead of leaving the cell blank, leaves closed Issues blank, and highlights an overdue cell.

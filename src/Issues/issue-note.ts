@@ -21,6 +21,9 @@ export interface NormalizedIssueNote {
 	firstResponseCheckedAt: string;
 	lastResponseAt: string;
 	lastResponseCheckedAt: string;
+	/** Earliest robot acknowledgement ("已收到…"), kept apart from the human first response. */
+	firstAutoReplyAt: string;
+	autoReplyCheckedAt: string;
 	labels: string[];
 	issueTypeRaw: string;
 	requestKind: RequestKind;
@@ -50,6 +53,8 @@ export function buildIssueNoteMarkdown(issue: NormalizedIssueNote): string {
 		`firstResponseCheckedAt: ${quoteYamlString(issue.firstResponseCheckedAt)}`,
 		`lastResponseAt: ${quoteYamlString(issue.lastResponseAt)}`,
 		`lastResponseCheckedAt: ${quoteYamlString(issue.lastResponseCheckedAt)}`,
+		`firstAutoReplyAt: ${quoteYamlString(issue.firstAutoReplyAt)}`,
+		`autoReplyCheckedAt: ${quoteYamlString(issue.autoReplyCheckedAt)}`,
 		renderLabels(issue.labels),
 		`issueTypeRaw: ${quoteYamlString(issue.issueTypeRaw)}`,
 		`requestKind: ${issue.requestKind}`,

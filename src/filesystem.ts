@@ -279,6 +279,11 @@ export default class Filesystem {
 					firstResponseCheckedAt: String(frontmatter.firstResponseCheckedAt ?? ''),
 					lastResponseAt: String(frontmatter.lastResponseAt ?? ''),
 					lastResponseCheckedAt: String(frontmatter.lastResponseCheckedAt ?? ''),
+					// Notes written before the robot-acknowledgement column existed have neither
+					// field; tolerate the gap instead of throwing, because one malformed note
+					// would fail the whole ledger write and mark the sync degraded.
+					firstAutoReplyAt: String(frontmatter.firstAutoReplyAt ?? ''),
+					autoReplyCheckedAt: String(frontmatter.autoReplyCheckedAt ?? ''),
 					labels: Array.isArray(frontmatter.labels) ? frontmatter.labels.map((label: unknown) => String(label)) : [],
 				issueTypeRaw: String(frontmatter.issueTypeRaw ?? ''),
 				requestKind: String(frontmatter.requestKind ?? 'unknown') as NormalizedIssueNote['requestKind'],

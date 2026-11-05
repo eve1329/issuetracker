@@ -22,6 +22,8 @@ function makeIssue(overrides: Partial<NormalizedIssueNote> = {}): NormalizedIssu
 		firstResponseCheckedAt: '',
 		lastResponseAt: '',
 		lastResponseCheckedAt: '',
+		firstAutoReplyAt: '',
+		autoReplyCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'unknown',

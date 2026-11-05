@@ -26,6 +26,8 @@ function makeIssue(overrides: Partial<NormalizedIssueNote> = {}): NormalizedIssu
 		firstResponseCheckedAt: '',
 		lastResponseAt: '',
 		lastResponseCheckedAt: '',
+		firstAutoReplyAt: '',
+		autoReplyCheckedAt: '',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'unknown',
@@ -359,12 +361,23 @@ describe('buildIssueLedger overdue columns', () => {
 	const SCANNED_AT = '2026-11-04T16:00:00.000Z';
 
 	it('appends the last-reply and overdue headers after the first-response columns', () => {
-		expect(ISSUE_LEDGER_HEADERS.slice(-4)).toEqual([
+		expect(ISSUE_LEDGER_HEADERS.slice(-6)).toEqual([
+			'机器人响应时间',
+			'机器人响应时长',
 			'首次响应时间',
 			'首次响应时长',
 			'最后回复时间',
 			'超期',
 		]);
+		expect(ISSUE_LEDGER_HEADERS).toHaveLength(17);
+	});
+
+	it('keeps the robot columns ahead of the human first response, right after creation time', () => {
+		const creationIndex = ISSUE_LEDGER_HEADERS.indexOf('创建时间');
+
+		expect(ISSUE_LEDGER_HEADERS[creationIndex + 1]).toBe('机器人响应时间');
+		expect(ISSUE_LEDGER_HEADERS[creationIndex + 2]).toBe('机器人响应时长');
+		expect(ISSUE_LEDGER_HEADERS[creationIndex + 3]).toBe('首次响应时间');
 	});
 
 	it('marks an open Issue overdue once the last reply passes the threshold', () => {
@@ -485,5 +498,119 @@ describe('buildIssueLedger overdue columns', () => {
 			overdue: '',
 			isOverdue: false,
 		}));
+	});
+});
+
+describe('buildIssueLedger robot acknowledgement columns', () => {
+	const referenceTime = '2026-11-04T17:00:00+08:00';
+	const SCANNED_AT = '2026-11-04T16:00:00.000Z';
+
+	it('renders the acknowledgement time and its elapsed time from creation', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				createdAt: '2026-10-01T09:00:00+08:00',
+				firstAutoReplyAt: '2026-10-02T10:30:00+08:00',
+				autoReplyCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			robotResponseAt: '2026/10/2 10:30:00',
+			robotResponseDuration: '1天 1小时 30分钟',
+		}));
+	});
+
+	it('keeps the robot time out of the human first-response columns', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				createdAt: '2026-10-01T09:00:00+08:00',
+				firstResponseAt: '',
+				firstAutoReplyAt: '2026-10-02T10:30:00+08:00',
+				autoReplyCheckedAt: SCANNED_AT,
+				lastResponseCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			null,
+		);
+
+		// The bot acknowledging an Issue is not a human response: the metric stays empty and the
+		// overdue clock still runs from creation, while the robot column shows when it acked.
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			robotResponseAt: '2026/10/2 10:30:00',
+			firstResponseAt: '',
+			firstResponseDuration: '',
+			lastResponseAt: '从未回复',
+			isOverdue: true,
+		}));
+	});
+
+	it('says 无机器人回复 for a scanned open Issue the bot never acknowledged', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				createdAt: '2026-10-01T09:00:00+08:00',
+				firstAutoReplyAt: '',
+				autoReplyCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			robotResponseAt: '无机器人回复',
+			robotResponseDuration: '',
+		}));
+	});
+
+	it('leaves the robot columns blank until the Issue has been scanned for acknowledgements', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				createdAt: '2026-10-01T09:00:00+08:00',
+				firstAutoReplyAt: '',
+				autoReplyCheckedAt: '',
+			})],
+			{referenceTime},
+			null,
+		);
+
+		// Blank beats wrong: a note written before this column existed has never been checked,
+		// so "无机器人回复" would present a guess as a fact.
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			robotResponseAt: '',
+			robotResponseDuration: '',
+		}));
+	});
+
+	it('leaves the robot columns blank for a closed Issue', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				state: 'closed',
+				createdAt: '2026-08-01T09:00:00+08:00',
+				firstAutoReplyAt: '',
+				autoReplyCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			{
+				nextSerial: 2,
+				serialByIssueKey: {'CPF-KMP-CMP/repo-a#1': 1},
+				issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#1': 'open'},
+			},
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			state: 'closed',
+			robotResponseAt: '',
+		}));
+	});
+
+	it('tolerates a note written before the robot columns existed', () => {
+		const legacyNote = makeIssue({createdAt: '2026-10-01T09:00:00+08:00'});
+		delete (legacyNote as Partial<NormalizedIssueNote>).firstAutoReplyAt;
+		delete (legacyNote as Partial<NormalizedIssueNote>).autoReplyCheckedAt;
+
+		expect(() => buildIssueLedger([legacyNote], {referenceTime}, null)).not.toThrow();
+		expect(buildIssueLedger([legacyNote], {referenceTime}, null).rows[0])
+			.toEqual(expect.objectContaining({robotResponseAt: '', robotResponseDuration: ''}));
 	});
 });
