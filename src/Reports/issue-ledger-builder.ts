@@ -239,7 +239,11 @@ function buildRow(
 		department: '',
 		firstResponseAt: formatResponseTimestamp(issue.createdAt, issue.firstResponseAt),
 		firstResponseDuration: formatFirstResponseDuration(issue.createdAt, issue.firstResponseAt),
-		lastResponseAt: formatResponseTimestamp(issue.createdAt, issue.lastResponseAt),
+		lastResponseAt: formatLastResponseCell(
+			issue.createdAt,
+			issue.lastResponseAt,
+			repliesScanned && overdueStatus.isOpen,
+		),
 		overdue: formatOverdueLabel(overdueStatus, repliesScanned),
 		isOverdue: overdueStatus.isOverdue && repliesScanned,
 		newlyClosed,
@@ -304,6 +308,16 @@ function formatResponseTimestamp(createdAt: string, responseAt: string | undefin
 	}
 
 	return formatCreatedAt(normalizedResponseAt);
+}
+
+/**
+ * A scanned open Issue with no other-person reply has genuinely never been answered, so say
+ * that instead of leaving the cell blank. Anything else stays blank on purpose: an unscanned
+ * Issue is unknown, and closed Issues are never scanned, where "从未回复" would be a guess
+ * presented as a fact.
+ */
+function formatLastResponseCell(createdAt: string, lastResponseAt: string | undefined, neverAnswered: boolean) {
+	return formatResponseTimestamp(createdAt, lastResponseAt) || (neverAnswered ? '从未回复' : '');
 }
 
 function formatOverdueLabel(

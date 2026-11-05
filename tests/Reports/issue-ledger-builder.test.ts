@@ -405,7 +405,7 @@ describe('buildIssueLedger overdue columns', () => {
 		}));
 	});
 
-	it('counts from the creation time when nobody ever replied', () => {
+	it('counts from the creation time and labels the cell 从未回复 when nobody ever replied', () => {
 		const result = buildIssueLedger(
 			[makeIssue({createdAt: '2026-10-01T09:00:00+08:00', lastResponseAt: '', lastResponseCheckedAt: SCANNED_AT})],
 			{referenceTime},
@@ -413,7 +413,7 @@ describe('buildIssueLedger overdue columns', () => {
 		);
 
 		expect(result.rows[0]).toEqual(expect.objectContaining({
-			lastResponseAt: '',
+			lastResponseAt: '从未回复',
 			overdue: '超期20天',
 			isOverdue: true,
 		}));
@@ -445,6 +445,31 @@ describe('buildIssueLedger overdue columns', () => {
 			overdue: '',
 			isOverdue: false,
 			newlyClosed: true,
+		}));
+	});
+
+	it('keeps the last-reply cell blank for a closed Issue instead of claiming 从未回复', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				state: 'closed',
+				createdAt: '2026-08-01T09:00:00+08:00',
+				lastResponseAt: '',
+				lastResponseCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			{
+				nextSerial: 2,
+				serialByIssueKey: {'CPF-KMP-CMP/repo-a#1': 1},
+				issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#1': 'open'},
+			},
+		);
+
+		// Closed Issues are never scanned for the overdue clock, so an empty cell here means
+		// "unknown", not "never answered".
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			state: 'closed',
+			lastResponseAt: '',
+			overdue: '',
 		}));
 	});
 

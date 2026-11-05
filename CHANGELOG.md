@@ -4,7 +4,7 @@ All notable changes to this local IssueTracker fork are documented in this file.
 
 ## 0.2.17 - 2026-11-04
 
-- Mark open Issues as 超期 (overdue) in the Excel ledger once no reply from someone other than the author landed within the threshold (default 14 days), counted from the last such reply — or from the creation time when nobody ever replied. Adds the 最后回复时间 and 超期 columns (`超期N天` / `超期` / `未超期`), leaves closed Issues blank, and highlights an overdue cell.
+- Mark open Issues as 超期 (overdue) in the Excel ledger once no reply from someone other than the author landed within the threshold (default 14 days), counted from the last such reply — or from the creation time when nobody ever replied. Adds the 最后回复时间 and 超期 columns (`超期N天` / `超期` / `未超期`), labels a scanned open Issue with no reply as `从未回复` instead of leaving the cell blank, leaves closed Issues blank, and highlights an overdue cell.
 - Persist `lastResponseAt` / `lastResponseCheckedAt` in the Issue frontmatter from the same single comment scan that already yields the first-response time, so the new metric costs no extra API request per Issue. Open Issues are re-scanned only when `updated_at` moved (GitCode bumps it on every comment, verified 2026-11-04) or the previous scan is older than 7 days; Issues that predate the metric are backfilled once.
 - Recognize acknowledgement comments by template text as well as by the auto-reply marker, so the unmarked bulk "已收到" replies posted on 2026-10-29 can no longer count as human responses or restart the overdue clock.
 - Leave the 超期 cell blank until an Issue's comments have actually been scanned instead of reporting a creation-time guess, and tolerate notes written before these fields existed so one malformed note cannot fail the whole ledger write.
