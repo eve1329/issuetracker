@@ -1,0 +1,18 @@
+CHANGELOG.md
+  h_4736c9da8bbf07 11
+src/Reports/issue-ledger-builder.ts
+  h_4736c9da8bbf07 255-259,352-361
+tests/Reports/issue-ledger-builder.test.ts
+  h_4736c9da8bbf07 538-539,542,617-684
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "8a143caedd3b54543c91b46000e535d73bde8bbf",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
