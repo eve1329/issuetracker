@@ -252,7 +252,11 @@ function buildRow(
 			autoReplyScanned && overdueStatus.isOpen,
 		),
 		robotResponseDuration: formatResponseDuration(issue.createdAt, issue.firstAutoReplyAt),
-		firstResponseAt: formatResponseTimestamp(issue.createdAt, issue.firstResponseAt),
+		firstResponseAt: formatFirstResponseCell(
+			issue.createdAt,
+			issue.firstResponseAt,
+			repliesScanned && overdueStatus.isOpen,
+		),
 		firstResponseDuration: formatResponseDuration(issue.createdAt, issue.firstResponseAt),
 		lastResponseAt: formatLastResponseCell(
 			issue.createdAt,
@@ -343,6 +347,16 @@ function formatLastResponseCell(createdAt: string, lastResponseAt: string | unde
  */
 function formatRobotResponseCell(createdAt: string, firstAutoReplyAt: string | undefined, neverAcknowledged: boolean) {
 	return formatResponseTimestamp(createdAt, firstAutoReplyAt) || (neverAcknowledged ? '无机器人回复' : '');
+}
+
+/**
+ * The first-response cell follows the same rule as the two columns beside it: a scanned open
+ * Issue nobody answered says so, because a blank would be indistinguishable from "not scanned
+ * yet" and this column is the responsiveness KPI. Closed and unscanned rows stay blank — their
+ * comments were never fetched, so "无真人响应" there would be a guess presented as a fact.
+ */
+function formatFirstResponseCell(createdAt: string, firstResponseAt: string | undefined, neverResponded: boolean) {
+	return formatResponseTimestamp(createdAt, firstResponseAt) || (neverResponded ? '无真人响应' : '');
 }
 
 function formatOverdueLabel(

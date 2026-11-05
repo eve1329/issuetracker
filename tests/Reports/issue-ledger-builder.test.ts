@@ -535,11 +535,11 @@ describe('buildIssueLedger robot acknowledgement columns', () => {
 			null,
 		);
 
-		// The bot acknowledging an Issue is not a human response: the metric stays empty and the
-		// overdue clock still runs from creation, while the robot column shows when it acked.
+		// The bot acknowledging an Issue is not a human response: the metric says so explicitly
+		// and the overdue clock still runs from creation, while the robot column shows the ack.
 		expect(result.rows[0]).toEqual(expect.objectContaining({
 			robotResponseAt: '2026/10/2 10:30:00',
-			firstResponseAt: '',
+			firstResponseAt: '无真人响应',
 			firstResponseDuration: '',
 			lastResponseAt: '从未回复',
 			isOverdue: true,
@@ -612,5 +612,73 @@ describe('buildIssueLedger robot acknowledgement columns', () => {
 		expect(() => buildIssueLedger([legacyNote], {referenceTime}, null)).not.toThrow();
 		expect(buildIssueLedger([legacyNote], {referenceTime}, null).rows[0])
 			.toEqual(expect.objectContaining({robotResponseAt: '', robotResponseDuration: ''}));
+	});
+});
+
+describe('buildIssueLedger first-response cell', () => {
+	const referenceTime = '2026-11-04T17:00:00+08:00';
+	const SCANNED_AT = '2026-11-04T16:00:00.000Z';
+
+	it('says 无真人响应 for a scanned open Issue nobody answered', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-10-01T09:00:00+08:00', firstResponseAt: '', lastResponseCheckedAt: SCANNED_AT})],
+			{referenceTime},
+			null,
+		);
+
+		// One blank must not carry both "confirmed nobody replied" and "not scanned yet".
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			firstResponseAt: '无真人响应',
+			firstResponseDuration: '',
+		}));
+	});
+
+	it('leaves the first-response cell blank until the Issue has been scanned', () => {
+		const result = buildIssueLedger(
+			[makeIssue({createdAt: '2026-10-01T09:00:00+08:00', firstResponseAt: '', lastResponseCheckedAt: ''})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({firstResponseAt: ''}));
+	});
+
+	it('leaves the first-response cell blank for a closed Issue instead of claiming 无真人响应', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				state: 'closed',
+				createdAt: '2026-08-01T09:00:00+08:00',
+				firstResponseAt: '',
+				lastResponseCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			{
+				nextSerial: 2,
+				serialByIssueKey: {'CPF-KMP-CMP/repo-a#1': 1},
+				issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#1': 'open'},
+			},
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			state: 'closed',
+			firstResponseAt: '',
+		}));
+	});
+
+	it('keeps rendering a real human first response when there is one', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				createdAt: '2026-10-01T09:00:00+08:00',
+				firstResponseAt: '2026-10-02T10:30:00+08:00',
+				lastResponseCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			firstResponseAt: '2026/10/2 10:30:00',
+			firstResponseDuration: '1天 1小时 30分钟',
+		}));
 	});
 });

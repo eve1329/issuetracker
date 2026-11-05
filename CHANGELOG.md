@@ -8,6 +8,7 @@ All notable changes to this local IssueTracker fork are documented in this file.
 - Tag acknowledgement comments by content on both channels (the auto-reply marker and the configured template text) during the same single comment scan that already yields the first and last human reply, so the new columns cost no extra API request per Issue.
 - Persist `firstAutoReplyAt` / `autoReplyCheckedAt` in the Issue frontmatter. Open Issues are scanned once to backfill the new field and afterwards only when `updated_at` moved or the previous scan is older than 7 days; closed Issues are never scanned for it and their cells stay blank.
 - Label a scanned open Issue the bot never acknowledged as `无机器人回复`, and leave the cell blank while an Issue has not been scanned for acknowledgements yet, so one empty cell never mixes "not checked" with "confirmed none".
+- Apply the same explicitness to 首次响应时间: a scanned open Issue with no reply from a real person now reads `无真人响应` instead of sharing its blank with "not scanned yet". Closed and unscanned rows stay blank, as their comments were never fetched.
 
 ## 0.2.17 - 2026-11-04
 
