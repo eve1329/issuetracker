@@ -355,6 +355,86 @@ describe('buildIssueLedger', () => {
 	});
 });
 
+describe('buildIssueLedger partner source directory', () => {
+	it('labels a partner account with the configured source instead of 内部', () => {
+		const result = buildIssueLedger(
+			[makeIssue({authorUsername: 'damonli', authorName: 'damonli-display'})],
+			{
+				internalMemberDirectory: {damonli: '李攀'},
+				internalUserWhitelist: ['damonli'],
+				partnerMemberDirectory: {damonli: '卓易'},
+			},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			username: 'damonli',
+			name: '李攀',
+			personnelType: '卓易',
+			evidence: '伙伴目录',
+		}));
+	});
+
+	it('leaves the name blank for a partner account absent from the member directory', () => {
+		const result = buildIssueLedger(
+			[makeIssue({authorUsername: 'jakit', authorName: 'Jakit Display'})],
+			{internalMemberDirectory: {}, internalUserWhitelist: [], partnerMemberDirectory: {jakit: '卓易'}},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			name: '',
+			personnelType: '卓易',
+			evidence: '伙伴目录',
+		}));
+	});
+
+	it('matches partner accounts case-insensitively and trims the configured label', () => {
+		const result = buildIssueLedger(
+			[makeIssue({authorUsername: 'Kyoma'})],
+			{partnerMemberDirectory: {' kyoma ': '  卓易  '}},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			personnelType: '卓易',
+			evidence: '伙伴目录',
+		}));
+	});
+
+	it('keeps the partner label ahead of internal title evidence', () => {
+		const result = buildIssueLedger(
+			[makeIssue({title: 'IR-123 内部编号问题', authorUsername: 'eazytec_zb'})],
+			{internalMemberDirectory: {}, internalUserWhitelist: [], partnerMemberDirectory: {eazytec_zb: '卓易'}},
+			null,
+		);
+
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			personnelType: '卓易',
+			evidence: '伙伴目录',
+		}));
+	});
+
+	it('leaves non-partner accounts on the existing internal and external labels', () => {
+		const result = buildIssueLedger(
+			[
+				makeIssue({iid: 1, authorUsername: 'member_a', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/1'}),
+				makeIssue({iid: 2, authorUsername: 'external_partner', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/2'}),
+			],
+			{
+				internalMemberDirectory: {member_a: '成员甲'},
+				internalUserWhitelist: [],
+				partnerMemberDirectory: {damonli: '卓易'},
+			},
+			null,
+		);
+
+		expect(result.rows.map((row) => row.personnelType)).toEqual(['内部', '外部伙伴']);
+		expect(result.rows[0].name).toBe('成员甲');
+		expect(result.rows[1].name).toBe('');
+	});
+});
+
 describe('buildIssueLedger overdue columns', () => {
 	// 2026-11-04T09:00:00Z; the ledger renders timestamps in Asia/Shanghai.
 	const referenceTime = '2026-11-04T17:00:00+08:00';

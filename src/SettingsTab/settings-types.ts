@@ -22,6 +22,8 @@ export interface GitlabIssuesSettings {
 	gitlabAppId: string;
 	internalUserWhitelist: string[];
 	internalMemberDirectory: Record<string, string>;
+	/** GitCode account -> partner label (e.g. 卓易) shown in the ledger's Issue来源方 column. */
+	partnerMemberDirectory: Record<string, string>;
 	issueLedgerStartMonth: string;
 	issueOverdueDays: number;
 	classificationRules: ClassificationRules;
@@ -69,6 +71,7 @@ export interface SettingInput extends Setting {
 		| "repoList"
 		| "internalUserWhitelist"
 		| "internalMemberDirectory"
+		| "partnerMemberDirectory"
 		| "issueLedgerStartMonth"
 		| "issueOverdueDays"
 		| "classificationRules"

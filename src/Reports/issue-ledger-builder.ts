@@ -27,6 +27,8 @@ export interface IssueLedgerSerialState {
 export interface IssueLedgerSettings {
 	internalMemberDirectory?: Record<string, string>;
 	internalUserWhitelist?: string[];
+	/** GitCode account -> partner label (e.g. 卓易); matched authors show this label in Issue来源方. */
+	partnerMemberDirectory?: Record<string, string>;
 	internalReferencePrefixes?: string[];
 	startMonth?: string;
 	/** Silence threshold in days before an open Issue counts as 超期; defaults to 14. */
@@ -46,7 +48,8 @@ export interface IssueLedgerRow {
 	createdAt: string;
 	username: string;
 	name: string;
-	personnelType: '内部' | '外部伙伴';
+	/** Ledger Issue来源方: 内部, 外部伙伴, or a configured partner label such as 卓易. */
+	personnelType: string;
 	department: string;
 	/** When the plugin's bot acknowledged the Issue; kept apart from the human first response. */
 	robotResponseAt: string;
@@ -106,6 +109,7 @@ export function buildIssueLedger(
 	previousState?: IssueLedgerSerialState | null,
 ): IssueLedgerBuildResult {
 	const directory = normalizeInternalMemberDirectory(settings.internalMemberDirectory);
+	const partnerDirectory = normalizeInternalMemberDirectory(settings.partnerMemberDirectory);
 	const whitelist = new Set((settings.internalUserWhitelist ?? []).map(normalizeUsername).filter(Boolean));
 	for (const username of directory.keys()) {
 		whitelist.add(username);
@@ -156,6 +160,7 @@ export function buildIssueLedger(
 				issue,
 				serial,
 				directory,
+				partnerDirectory,
 				whitelist,
 				internalEvidenceByUsername,
 				settings,
@@ -193,6 +198,7 @@ function buildRow(
 	issue: NormalizedIssueNote,
 	serial: number,
 	directory: Map<string, string>,
+	partnerDirectory: Map<string, string>,
 	whitelist: Set<string>,
 	internalEvidenceByUsername: Map<string, InternalAuthorEvidence[]>,
 	settings: IssueLedgerSettings,
@@ -207,7 +213,14 @@ function buildRow(
 		internalEvidenceByUsername.get(username),
 		buildIssueKey(issue),
 	);
-	const identity = resolveConfirmedInternalIdentity(issue, directoryName, isWhitelisted);
+	// A configured partner label wins over the internal/external identity: the Issue来源方
+	// column answers "which organization filed this", and partner members keep their existing
+	// whitelist-driven behavior (auto-reply, notifications) because those paths read the
+	// whitelist and member directory directly, never this row.
+	const partnerSource = (partnerDirectory.get(username) ?? '').trim();
+	const identity = partnerSource
+		? {personnelType: partnerSource, evidence: '伙伴目录'}
+		: resolveConfirmedInternalIdentity(issue, directoryName, isWhitelisted);
 	const personnelType = identity?.personnelType
 		?? (internalEvidence || relatedIdentityEvidence ? '内部' : '外部伙伴');
 	const evidence = identity?.evidence
@@ -243,7 +256,7 @@ function buildRow(
 		state: issue.state,
 		createdAt: formatCreatedAt(issue.createdAt),
 		username: issue.authorUsername,
-		name: personnelType === '内部' ? (directoryName || issue.authorName).trim() : '',
+		name: resolveNameCell(personnelType, directoryName, issue.authorName),
 		personnelType,
 		department: '',
 		robotResponseAt: formatRobotResponseCell(
@@ -302,6 +315,20 @@ function resolveConfirmedInternalIdentity(
 	}
 
 	return null;
+}
+
+/**
+ * 内部 rows keep the authoritative directory name with the GitCode display name as fallback.
+ * Partner-labeled rows (e.g. 卓易) show the directory name when the account is also listed in
+ * the internal member directory and stay blank otherwise; plain 外部伙伴 rows never have a
+ * directory name, so their cell stays blank exactly as before.
+ */
+function resolveNameCell(personnelType: string, directoryName: string | undefined, authorName: string) {
+	if (personnelType === '内部') {
+		return (directoryName || authorName).trim();
+	}
+
+	return directoryName?.trim() ?? '';
 }
 
 function formatCreatedAt(createdAt: string) {

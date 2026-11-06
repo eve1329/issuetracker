@@ -24,6 +24,7 @@ describe('DEFAULT_SETTINGS', () => {
 			gitlabAppId: '',
 			internalUserWhitelist: [],
 			internalMemberDirectory: {},
+			partnerMemberDirectory: {},
 			issueLedgerStartMonth: '',
 			issueOverdueDays: 14,
 			classificationRules: {
@@ -220,6 +221,19 @@ describe('settings', () => {
 		expect(normalized.internalMemberDirectory).toEqual({Dev_A: '开发甲'});
 	});
 
+	it('normalizes the partner member directory to string account-to-partner mappings', () => {
+		const normalized = normalizeSettings({
+			partnerMemberDirectory: {
+				' justciffer ': ' 卓易 ',
+				invalid: 123 as any,
+				'': 'ignored',
+			},
+		});
+
+		expect(normalized.partnerMemberDirectory).toEqual({justciffer: '卓易'});
+		expect(normalizeSettings({}).partnerMemberDirectory).toEqual({});
+	});
+
 	it('accepts a positive overdue threshold and falls back to 14 days', () => {
 		expect(normalizeSettings({issueOverdueDays: 7}).issueOverdueDays).toBe(7);
 		expect(normalizeSettings({issueOverdueDays: 0}).issueOverdueDays).toBe(14);
@@ -374,6 +388,14 @@ describe('settings', () => {
 				inputType: 'textarea',
 			},
 			{
+				title: 'Partner Source Directory',
+				description: 'GitCode account-to-partner mapping for the ledger "Issue来源方" column. Matched authors are labeled with the partner name (e.g. 卓易) instead of 内部/外部伙伴. Internal whitelists and auto-reply behavior are unaffected.',
+				placeholder: '{\n  "alice": "Acme"\n}',
+				value: 'partnerMemberDirectory',
+				modifier: 'json',
+				inputType: 'textarea',
+			},
+			{
 				title: 'Issue Ledger Start Month',
 				description: 'Only include issues created in this month or later. Use YYYY-MM; leave empty to include all dates.',
 				placeholder: '2026-07',
@@ -455,6 +477,17 @@ describe('settings', () => {
 			description: '用于台账、日报和名单待补全报告的权威 GitCode 账号到姓名映射，目录中的账号均视为已确认内部人员。',
 			placeholder: '{\n  "alice": "Alice"\n}',
 			value: 'internalMemberDirectory',
+			modifier: 'json',
+			inputType: 'textarea',
+		});
+	});
+
+	it('exposes the partner member directory in Chinese settings', () => {
+		expect(getSettingsUi('zh-CN').settingInputs).toContainEqual({
+			title: '伙伴来源目录',
+			description: 'GitCode 账号到伙伴公司的映射，用于台账「Issue来源方」列：命中的作者显示为伙伴名（如「卓易」），不再显示内部/外部伙伴。不影响内部白名单与自动回复等既有判定。',
+			placeholder: '{\n  "alice": "卓易"\n}',
+			value: 'partnerMemberDirectory',
 			modifier: 'json',
 			inputType: 'textarea',
 		});

@@ -306,6 +306,7 @@ export default class SyncService {
 			const ledger = buildIssueLedger(persistedNotes, {
 				internalMemberDirectory: this.settings.internalMemberDirectory,
 				internalUserWhitelist: this.settings.internalUserWhitelist,
+				partnerMemberDirectory: this.settings.partnerMemberDirectory,
 				startMonth: this.settings.issueLedgerStartMonth,
 				overdueDays: this.settings.issueOverdueDays,
 				referenceTime: syncTime,

@@ -100,6 +100,7 @@ export const DEFAULT_SETTINGS: GitlabIssuesSettings = {
 	gitlabAppId: '',
 	internalUserWhitelist: [],
 	internalMemberDirectory: {},
+	partnerMemberDirectory: {},
 	issueLedgerStartMonth: '',
 	issueOverdueDays: DEFAULT_ISSUE_OVERDUE_DAYS,
 	classificationRules: {
@@ -189,6 +190,7 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 		: rawData.filter ?? DEFAULT_SETTINGS.issueFilter;
 	const rawClassificationRules = rawData.classificationRules;
 	const internalMemberDirectory = normalizeInternalMemberDirectory(rawData.internalMemberDirectory);
+	const partnerMemberDirectory = normalizeInternalMemberDirectory(rawData.partnerMemberDirectory);
 	const issueLedgerStartMonth = normalizeIssueLedgerStartMonth(rawData.issueLedgerStartMonth);
 	const issueOverdueDays = normalizeIssueOverdueDays(rawData.issueOverdueDays);
 	const localNewIssueNotifications = typeof rawData.localNewIssueNotifications === 'boolean'
@@ -224,6 +226,7 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 	return {
 		...mergedSettings,
 		internalMemberDirectory,
+		partnerMemberDirectory,
 		issueLedgerStartMonth,
 		issueOverdueDays,
 		classificationRules,
@@ -329,6 +332,14 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: 'Authoritative GitCode account-to-name mapping for ledgers, reports, and roster-gap review. Listed accounts are confirmed internal.',
 				placeholder: '{\n  "alice": "Alice"\n}',
 				value: 'internalMemberDirectory',
+				modifier: 'json',
+				inputType: 'textarea'
+			},
+			{
+				title: 'Partner Source Directory',
+				description: 'GitCode account-to-partner mapping for the ledger "Issue来源方" column. Matched authors are labeled with the partner name (e.g. 卓易) instead of 内部/外部伙伴. Internal whitelists and auto-reply behavior are unaffected.',
+				placeholder: '{\n  "alice": "Acme"\n}',
+				value: 'partnerMemberDirectory',
 				modifier: 'json',
 				inputType: 'textarea'
 			},
@@ -531,6 +542,14 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: '用于台账、日报和名单待补全报告的权威 GitCode 账号到姓名映射，目录中的账号均视为已确认内部人员。',
 				placeholder: '{\n  "alice": "Alice"\n}',
 				value: 'internalMemberDirectory',
+				modifier: 'json',
+				inputType: 'textarea'
+			},
+			{
+				title: '伙伴来源目录',
+				description: 'GitCode 账号到伙伴公司的映射，用于台账「Issue来源方」列：命中的作者显示为伙伴名（如「卓易」），不再显示内部/外部伙伴。不影响内部白名单与自动回复等既有判定。',
+				placeholder: '{\n  "alice": "卓易"\n}',
+				value: 'partnerMemberDirectory',
 				modifier: 'json',
 				inputType: 'textarea'
 			},
