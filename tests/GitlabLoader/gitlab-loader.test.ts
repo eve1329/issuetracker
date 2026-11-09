@@ -427,4 +427,22 @@ describe('GitlabLoader', () => {
 
 		expect(repoNames).toEqual(['repo-a', 'repo-b']);
 	});
+
+	it('skips renamed repository aliases that share a project id', async () => {
+		mockSettings.syncAllOrgRepos = true;
+		mockLoadAllPages.mockResolvedValueOnce([
+			{id: 9299657, path: 'akinterop', name: 'akinterop'},
+			{id: 9299657, path: 'mpcore-ffi', name: 'mpcore-ffi'},
+			{id: '42', path: 'repo-a', name: 'repo-a'},
+			{id: 42, path: 'repo-a-alias', name: 'repo-a-alias'},
+		] as any);
+
+		const repoNames = await gitlabLoader.resolveRepoNames();
+
+		// GitCode answers both the old and the new path of a renamed repository with the same
+		// project id (mpcore-ffi → akinterop, verified live 2026-11-09); the first entry per id
+		// wins so the same Issues are never synced — and counted — twice. Numeric and string ids
+		// must dedup identically.
+		expect(repoNames).toEqual(['akinterop', 'repo-a']);
+	});
 });

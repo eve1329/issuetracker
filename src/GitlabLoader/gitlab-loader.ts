@@ -174,10 +174,11 @@ export default class GitlabLoader {
 				createdAt: comment.created_at ?? '',
 				isSystem: Boolean(comment.system),
 				// Tag the plugin's own auto-reply instead of dropping it. It is posted with our
-				// token account (not the Issue author), so counting it as a reply would report the
-				// bot's "已收到" as the first human response, mask real 48h+ responsiveness and
-				// restart the ledger's 超期 clock — yet its timestamp is exactly what the ledger's
-				// 机器人响应时间 column has to show, so it must survive the scan.
+				// token account (not the Issue author), so counting it as a human reply would
+				// report the bot's "已收到" as the first human response and mask real 48h+
+				// responsiveness — yet its timestamp is exactly what the ledger's 机器人响应时间
+				// column has to show (and since the 2026-11-09 口径 the ledger merges it into the
+				// 超期 baseline separately from the human columns), so it must survive the scan.
 				isAutoReply: isInternalIssueAutoReplyComment(
 					comment.body ?? comment.note,
 					this.settings.internalIssueAutoReplyTemplate,
@@ -234,11 +235,37 @@ export default class GitlabLoader {
 
 		const repos = await this.loadOrgRepos();
 
-		return Array.from(new Set(
-			repos
-				.map((repo) => repo.path?.trim() || repo.name?.trim() || '')
-				.filter(Boolean),
-		));
+		// A renamed repository can be listed twice under its old and new path — GitCode answers
+		// both /repos/<org>/mpcore-ffi and /repos/<org>/akinterop with the same project id
+		// (verified 2026-11-09). Name dedup alone would then sync the same Issues twice and
+		// inflate every ledger count, so the project id is the authoritative identity: the first
+		// entry per id wins. Entries without an id fall back to name dedup.
+		const seenIds = new Set<string>();
+		const seenNames = new Set<string>();
+		const repoNames: string[] = [];
+		for (const repo of repos) {
+			const name = repo.path?.trim() || repo.name?.trim() || '';
+			if (!name) {
+				continue;
+			}
+
+			const id = typeof repo.id === 'number' || typeof repo.id === 'string'
+				? String(repo.id).trim()
+				: '';
+			if (id) {
+				if (seenIds.has(id)) {
+					continue;
+				}
+				seenIds.add(id);
+			}
+			if (seenNames.has(name)) {
+				continue;
+			}
+			seenNames.add(name);
+			repoNames.push(name);
+		}
+
+		return repoNames;
 	}
 
 	loadIssues() {
