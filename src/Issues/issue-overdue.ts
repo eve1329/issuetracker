@@ -5,6 +5,11 @@ const DAY_IN_MS = 24 * 60 * 60 * 1000;
 export interface IssueOverdueInput {
 	state: string;
 	createdAt: string;
+	/**
+	 * Latest reply that restarts the silence clock. Callers decide what counts: since 2026-11-06
+	 * the ledger merges robot acknowledgements in (user-defined 超期口径), so this may already be
+	 * a bot timestamp; the function itself only compares times.
+	 */
 	lastResponseAt: string;
 }
 
@@ -40,9 +45,10 @@ export function normalizeIssueOverdueDays(value: unknown): number {
 }
 
 /**
- * An Issue is 超期 when no real reply landed within the threshold. The clock runs from the last
- * reply by someone other than the author; when nobody ever replied it runs from the creation
- * time, so a never-answered Issue becomes overdue threshold days after it was opened.
+ * An Issue is 超期 when no counted reply landed within the threshold. The clock runs from the
+ * latest reply the caller counts (for the ledger since 2026-11-06: any reply by someone other
+ * than the author, robot acknowledgements included); when no such reply exists it runs from the
+ * creation time, so a never-answered Issue becomes overdue threshold days after it was opened.
  */
 export function resolveIssueOverdueStatus(
 	issue: IssueOverdueInput,

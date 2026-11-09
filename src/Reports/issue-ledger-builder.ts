@@ -241,7 +241,10 @@ function buildRow(
 		{
 			state: issue.state,
 			createdAt: issue.createdAt,
-			lastResponseAt: issue.lastResponseAt,
+			// 超期口径（用户 2026-11-06 定义）：最后一次「提问人以外的回复」起算静默时钟，
+			// 机器人「已收到」ack 也算回复。ack 每 issue 至多一条（投递状态表 + 投递前实时
+			// 校验 + marker/模板双通道判重），故 firstAutoReplyAt 就是机器人回复的时刻。
+			lastResponseAt: resolveOverdueClockResponse(issue.lastResponseAt, issue.firstAutoReplyAt),
 		},
 		{thresholdDays: overdueContext.thresholdDays, now: overdueContext.now},
 	);
@@ -288,6 +291,22 @@ function findRelatedIdentityEvidence(
 	currentIssueKey: string,
 ) {
 	return evidence?.find((entry) => entry.issueKey !== currentIssueKey) ?? null;
+}
+
+/**
+ * The 超期 clock runs from the latest reply by anyone other than the author, robot acks
+ * included (user-defined 2026-11-06): a bot "已收到" restarts the silence window exactly like
+ * a human reply does. The 最后回复时间 column deliberately stays human-only — the robot column
+ * already shows the ack — so the merge happens here, at the overdue input, and nowhere else.
+ */
+function resolveOverdueClockResponse(lastResponseAt: string | undefined, firstAutoReplyAt: string | undefined) {
+	const humanReply = (lastResponseAt ?? '').trim();
+	const robotReply = (firstAutoReplyAt ?? '').trim();
+	const humanTime = Date.parse(humanReply);
+	const robotTime = Date.parse(robotReply);
+	return Number.isFinite(robotTime) && (!Number.isFinite(humanTime) || robotTime > humanTime)
+		? robotReply
+		: humanReply;
 }
 
 function formatRelatedIdentityEvidence(evidence: InternalAuthorEvidence) {

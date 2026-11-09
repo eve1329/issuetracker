@@ -351,7 +351,7 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 			},
 			{
 				title: 'Issue Overdue Threshold (days)',
-				description: 'An open Issue is marked overdue in the Excel ledger once no reply from someone other than the author landed within this many days. Bot acknowledgements never count; a never-answered Issue counts from its creation time. Defaults to 14.',
+				description: 'An open Issue is marked overdue in the Excel ledger once no reply from someone other than the author landed within this many days. Bot acknowledgements count as replies; an Issue nobody (bot included) ever replied to counts from its creation time. Defaults to 14.',
 				placeholder: String(DEFAULT_ISSUE_OVERDUE_DAYS),
 				value: 'issueOverdueDays',
 				modifier: 'number',
@@ -561,7 +561,7 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 			},
 			{
 				title: 'Issue 超期天数',
-				description: '台账中 open 状态的 issue，若在此天数内没有「提问人以外的真人回复」即标记为超期；机器人「已收到」自动回复不计入，从未有人回复时按创建时间起算。默认 14 天。',
+				description: '台账中 open 状态的 issue，距最后一次「提问人以外的回复」（机器人「已收到」也算回复）满此天数即标记为超期；从未有任何回复（含机器人）时按创建时间起算。默认 14 天。',
 				placeholder: String(DEFAULT_ISSUE_OVERDUE_DAYS),
 				value: 'issueOverdueDays',
 				modifier: 'number',

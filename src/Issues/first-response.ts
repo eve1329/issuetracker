@@ -14,7 +14,7 @@ export interface FirstResponseComment {
 export interface IssueResponseTimestamps {
 	/** Earliest reply by a real person other than the Issue author; '' when there is none. */
 	firstResponseAt: string;
-	/** Latest such reply — the ledger's 超期 (overdue) clock. */
+	/** Latest such reply — the human side of the ledger's 超期 clock (the ledger merges the robot ack in). */
 	lastResponseAt: string;
 	/** Earliest robot acknowledgement; '' when the Issue was never acknowledged by the bot. */
 	firstAutoReplyAt: string;

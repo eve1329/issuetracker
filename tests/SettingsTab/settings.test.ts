@@ -403,7 +403,7 @@ describe('settings', () => {
 			},
 			{
 				title: 'Issue Overdue Threshold (days)',
-				description: 'An open Issue is marked overdue in the Excel ledger once no reply from someone other than the author landed within this many days. Bot acknowledgements never count; a never-answered Issue counts from its creation time. Defaults to 14.',
+				description: 'An open Issue is marked overdue in the Excel ledger once no reply from someone other than the author landed within this many days. Bot acknowledgements count as replies; an Issue nobody (bot included) ever replied to counts from its creation time. Defaults to 14.',
 				placeholder: '14',
 				value: 'issueOverdueDays',
 				modifier: 'number',

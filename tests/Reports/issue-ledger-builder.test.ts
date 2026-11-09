@@ -522,6 +522,60 @@ describe('buildIssueLedger overdue columns', () => {
 		expect(result.rows[0]).toEqual(expect.objectContaining({overdue: '超期2天', isOverdue: true}));
 	});
 
+	it('restarts the overdue clock at a recent robot acknowledgement', () => {
+		const result = buildIssueLedger(
+			[makeIssue({
+				createdAt: '2026-10-01T09:00:00+08:00',
+				lastResponseAt: '',
+				firstAutoReplyAt: '2026-10-30T09:00:00+08:00',
+				autoReplyCheckedAt: SCANNED_AT,
+				lastResponseCheckedAt: SCANNED_AT,
+			})],
+			{referenceTime},
+			null,
+		);
+
+		// Created 34 days ago but acked 5 days ago: under the 2026-11-06 口径 the bot reply
+		// counts, so the Issue is inside its window even though no human ever answered.
+		expect(result.rows[0]).toEqual(expect.objectContaining({
+			lastResponseAt: '从未回复',
+			overdue: '未超期',
+			isOverdue: false,
+		}));
+	});
+
+	it('uses the later of the human reply and the robot ack as the overdue baseline', () => {
+		const result = buildIssueLedger(
+			[
+				makeIssue({
+					iid: 1,
+					createdAt: '2026-08-01T09:00:00+08:00',
+					lastResponseAt: '2026-09-01T09:00:00+08:00',
+					firstAutoReplyAt: '2026-09-05T09:00:00+08:00',
+					autoReplyCheckedAt: SCANNED_AT,
+					lastResponseCheckedAt: SCANNED_AT,
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/1',
+				}),
+				makeIssue({
+					iid: 2,
+					createdAt: '2026-08-01T09:00:00+08:00',
+					lastResponseAt: '2026-11-01T09:00:00+08:00',
+					firstAutoReplyAt: '2026-09-05T09:00:00+08:00',
+					autoReplyCheckedAt: SCANNED_AT,
+					lastResponseCheckedAt: SCANNED_AT,
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/2',
+				}),
+			],
+			{referenceTime},
+			null,
+		);
+
+		// Issue 1: ack (09-05) is later than the human reply (09-01) → 60 silent days → 超期46天.
+		// Issue 2: human reply (11-01) is later than the ack → 3 silent days → 未超期.
+		expect(result.rows[0]).toEqual(expect.objectContaining({overdue: '超期46天', isOverdue: true}));
+		expect(result.rows[1]).toEqual(expect.objectContaining({overdue: '未超期', isOverdue: false}));
+	});
+
 	it('leaves the overdue column blank for a closed Issue', () => {
 		const result = buildIssueLedger(
 			[makeIssue({state: 'closed', createdAt: '2026-08-01T09:00:00+08:00', lastResponseAt: '', lastResponseCheckedAt: SCANNED_AT})],
@@ -615,13 +669,15 @@ describe('buildIssueLedger robot acknowledgement columns', () => {
 			null,
 		);
 
-		// The bot acknowledging an Issue is not a human response: the metric says so explicitly
-		// and the overdue clock still runs from creation, while the robot column shows the ack.
+		// The bot acknowledging an Issue is not a human response — the two human columns say so
+		// explicitly — but since the 2026-11-06 口径 it does restart the 超期 clock: baseline is
+		// the ack (10-02 10:30), 33 silent days at referenceTime → 超期19天, not 20 from creation.
 		expect(result.rows[0]).toEqual(expect.objectContaining({
 			robotResponseAt: '2026/10/2 10:30:00',
 			firstResponseAt: '无真人响应',
 			firstResponseDuration: '',
 			lastResponseAt: '从未回复',
+			overdue: '超期19天',
 			isOverdue: true,
 		}));
 	});
