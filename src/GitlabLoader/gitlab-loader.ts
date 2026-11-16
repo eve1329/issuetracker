@@ -176,7 +176,7 @@ export default class GitlabLoader {
 				// Tag the plugin's own auto-reply instead of dropping it. It is posted with our
 				// token account (not the Issue author), so counting it as a human reply would
 				// report the bot's "已收到" as the first human response and mask real 48h+
-				// responsiveness — yet its timestamp is exactly what the ledger's 机器人响应时间
+				// responsiveness — yet its timestamp is exactly what the ledger's 机器人回复时间
 				// column has to show (and since the 2026-11-09 口径 the ledger merges it into the
 				// 超期 baseline separately from the human columns), so it must survive the scan.
 				isAutoReply: isInternalIssueAutoReplyComment(

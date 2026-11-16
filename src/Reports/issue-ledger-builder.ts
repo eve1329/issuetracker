@@ -85,10 +85,10 @@ export const ISSUE_LEDGER_HEADERS = [
 	'姓名',
 	'公司部门',
 	'创建时间',
-	'机器人响应时间',
-	'机器人响应时长',
-	'首次响应时间',
-	'首次响应时长',
+	'机器人回复时间',
+	'机器人回复时长',
+	'真人响应时间',
+	'真人响应时长',
 	'最后回复时间',
 	'超期',
 ];
@@ -271,7 +271,6 @@ function buildRow(
 		firstResponseAt: formatFirstResponseCell(
 			issue.createdAt,
 			issue.firstResponseAt,
-			repliesScanned && overdueStatus.isOpen,
 		),
 		firstResponseDuration: formatResponseDuration(issue.createdAt, issue.firstResponseAt),
 		lastResponseAt: formatLastResponseCell(
@@ -396,13 +395,13 @@ function formatRobotResponseCell(createdAt: string, firstAutoReplyAt: string | u
 }
 
 /**
- * The first-response cell follows the same rule as the two columns beside it: a scanned open
- * Issue nobody answered says so, because a blank would be indistinguishable from "not scanned
- * yet" and this column is the responsiveness KPI. Closed and unscanned rows stay blank — their
- * comments were never fetched, so "无真人响应" there would be a guess presented as a fact.
+ * User directive 2026-11-13: the human column shows timestamps only — the "无真人响应"
+ * placeholder is gone, so a blank now means "no human reply on record, scanned or not".
+ * The confirmed-negative fact still lives in the meta state and drives the 超期 clock;
+ * the sheet just no longer spells it out. The robot column keeps its 无机器人回复 label.
  */
-function formatFirstResponseCell(createdAt: string, firstResponseAt: string | undefined, neverResponded: boolean) {
-	return formatResponseTimestamp(createdAt, firstResponseAt) || (neverResponded ? '无真人响应' : '');
+function formatFirstResponseCell(createdAt: string, firstResponseAt: string | undefined) {
+	return formatResponseTimestamp(createdAt, firstResponseAt);
 }
 
 function formatOverdueLabel(

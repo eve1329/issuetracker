@@ -442,22 +442,22 @@ describe('buildIssueLedger overdue columns', () => {
 
 	it('appends the last-reply and overdue headers after the first-response columns', () => {
 		expect(ISSUE_LEDGER_HEADERS.slice(-6)).toEqual([
-			'机器人响应时间',
-			'机器人响应时长',
-			'首次响应时间',
-			'首次响应时长',
+			'机器人回复时间',
+			'机器人回复时长',
+			'真人响应时间',
+			'真人响应时长',
 			'最后回复时间',
 			'超期',
 		]);
 		expect(ISSUE_LEDGER_HEADERS).toHaveLength(17);
 	});
 
-	it('keeps the robot columns ahead of the human first response, right after creation time', () => {
+	it('keeps the robot pair ahead of the human pair, right after creation time (sync-contract positions)', () => {
 		const creationIndex = ISSUE_LEDGER_HEADERS.indexOf('创建时间');
 
-		expect(ISSUE_LEDGER_HEADERS[creationIndex + 1]).toBe('机器人响应时间');
-		expect(ISSUE_LEDGER_HEADERS[creationIndex + 2]).toBe('机器人响应时长');
-		expect(ISSUE_LEDGER_HEADERS[creationIndex + 3]).toBe('首次响应时间');
+		expect(ISSUE_LEDGER_HEADERS[creationIndex + 1]).toBe('机器人回复时间');
+		expect(ISSUE_LEDGER_HEADERS[creationIndex + 2]).toBe('机器人回复时长');
+		expect(ISSUE_LEDGER_HEADERS[creationIndex + 3]).toBe('真人响应时间');
 	});
 
 	it('marks an open Issue overdue once the last reply passes the threshold', () => {
@@ -669,12 +669,13 @@ describe('buildIssueLedger robot acknowledgement columns', () => {
 			null,
 		);
 
-		// The bot acknowledging an Issue is not a human response — the two human columns say so
-		// explicitly — but since the 2026-11-06 口径 it does restart the 超期 clock: baseline is
-		// the ack (10-02 10:30), 33 silent days at referenceTime → 超期19天, not 20 from creation.
+		// The bot acknowledging an Issue is not a human response — the human columns stay blank
+		// (the 无真人响应 label was dropped on user directive 2026-11-13) — but since the
+		// 2026-11-06 口径 it does restart the 超期 clock: baseline is the ack (10-02 10:30),
+		// 33 silent days at referenceTime → 超期19天, not 20 from creation.
 		expect(result.rows[0]).toEqual(expect.objectContaining({
 			robotResponseAt: '2026/10/2 10:30:00',
-			firstResponseAt: '无真人响应',
+			firstResponseAt: '',
 			firstResponseDuration: '',
 			lastResponseAt: '从未回复',
 			overdue: '超期19天',
@@ -755,16 +756,17 @@ describe('buildIssueLedger first-response cell', () => {
 	const referenceTime = '2026-11-04T17:00:00+08:00';
 	const SCANNED_AT = '2026-11-04T16:00:00.000Z';
 
-	it('says 无真人响应 for a scanned open Issue nobody answered', () => {
+	it('leaves the human cell blank for a scanned open Issue nobody answered (user directive 2026-11-13)', () => {
 		const result = buildIssueLedger(
 			[makeIssue({createdAt: '2026-10-01T09:00:00+08:00', firstResponseAt: '', lastResponseCheckedAt: SCANNED_AT})],
 			{referenceTime},
 			null,
 		);
 
-		// One blank must not carry both "confirmed nobody replied" and "not scanned yet".
+		// The 无真人响应 label is gone on user request: the sheet shows a timestamp or blank,
+		// and the confirmed-negative fact lives in the meta state and the 超期 clock instead.
 		expect(result.rows[0]).toEqual(expect.objectContaining({
-			firstResponseAt: '无真人响应',
+			firstResponseAt: '',
 			firstResponseDuration: '',
 		}));
 	});

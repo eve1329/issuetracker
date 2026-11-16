@@ -122,8 +122,11 @@ function buildStylesXml() {
 }
 
 function buildWorksheetXml(rows: IssueLedgerRow[], hyperlinks: Array<{cellRef: string; target: string}>) {
-	// One width per header, in header order: 机器人响应时间 / 机器人响应时长 sit between 创建时间
-	// and 首次响应时间, so the two acknowledgement columns reuse the timestamp column's width.
+	// One width per header, in header order: 机器人回复时间 / 机器人回复时长 sit between 创建时间
+	// and 真人响应时间, so the two acknowledgement columns reuse the timestamp column's width.
+	// CONTRACT (v0.2.24, user directive 2026-11-13): these 17 positions A–Q are the source of the
+	// user's local→Tencent-Docs sync (its prompt pins "17 列 A-Q，务必按此对齐"); never reorder,
+	// merge or drop a column here without updating that sync prompt first.
 	const columnWidths = [8, 42, 16, 18, 10, 10, 15, 18, 16, 18, 21, 21, 21, 21, 21, 21, 12];
 	const columns = columnWidths
 		.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`)

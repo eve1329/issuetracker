@@ -69,7 +69,7 @@ describe('buildIssueLedgerXlsx', () => {
 		expect(text).toContain('<autoFilter ref="A1:Q2"/>');
 	});
 
-	it('puts the robot acknowledgement columns between creation time and the human first response', () => {
+	it('keeps the robot pair at L/M and the human pair at N/O (sync-contract positions)', () => {
 		const text = new TextDecoder().decode(buildIssueLedgerXlsx([
 			makeRow({
 				robotResponseAt: '2026/9/2 09:00:00',
@@ -79,11 +79,12 @@ describe('buildIssueLedgerXlsx', () => {
 			}),
 		]));
 
-		// L/M are the robot pair; the human metric keeps its own two columns at N/O so the two
-		// response times can never be read as one number.
-		expect(text).toContain('<c r="L1" s="1" t="inlineStr"><is><t>机器人响应时间</t></is></c>');
-		expect(text).toContain('<c r="M1" s="1" t="inlineStr"><is><t>机器人响应时长</t></is></c>');
-		expect(text).toContain('<c r="N1" s="1" t="inlineStr"><is><t>首次响应时间</t></is></c>');
+		// v0.2.24: back to the 17-column contract the Tencent-Docs sync prompt pins — L/M robot
+		// pair, N/O human pair, P last reply, Q overdue. Positions are the contract, names may
+		// drift (机器人回复/真人响应 wording since v0.2.22); the sync maps by index.
+		expect(text).toContain('<c r="L1" s="1" t="inlineStr"><is><t>机器人回复时间</t></is></c>');
+		expect(text).toContain('<c r="M1" s="1" t="inlineStr"><is><t>机器人回复时长</t></is></c>');
+		expect(text).toContain('<c r="N1" s="1" t="inlineStr"><is><t>真人响应时间</t></is></c>');
 		expect(text).toContain('<c r="L2" s="3" t="inlineStr"><is><t>2026/9/2 09:00:00</t></is></c>');
 		expect(text).toContain('<c r="M2" s="3" t="inlineStr"><is><t>1天0小时0分钟</t></is></c>');
 		expect(text).toContain('<c r="N2" s="3" t="inlineStr"><is><t>2026/9/10 09:00:00</t></is></c>');

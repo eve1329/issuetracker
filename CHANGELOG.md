@@ -2,6 +2,22 @@
 
 All notable changes to this local IssueTracker fork are documented in this file.
 
+## 0.2.24 - 2026-11-13
+
+- REVERTED v0.2.23's merge-and-move on user directive (「本地表是在线表的来源，不要有过大的改动」): the ledger is back to the **17-column A–Q contract** the Tencent-Docs sync prompt pins (L/M 机器人回复时间/时长, N/O 真人响应时间/时长, P 最后回复时间, Q 超期) — i.e. the v0.2.22 layout. The user's original sync prompt works against it unchanged; the 16-column experiment and its updated-prompt file are void.
+- Kept from v0.2.22 (index-neutral, content-level): the 机器人回复/真人响应 header wording and the removed 无真人响应 placeholder.
+- Column positions now carry a CONTRACT comment in the xlsx builder: never reorder/merge/drop a ledger column without updating the sync prompt first.
+
+## 0.2.23 - 2026-11-13
+
+- Merged the robot pair into ONE column and moved it to the tail (user directive, 缩一列): 机器人回复时间 + 机器人回复时长 → single 机器人回复时长 after 超期. The ledger is 16 columns now, and local A–O line up letter-for-letter with the online sheet (K 创建时间 / L 真人响应时间 / M 真人响应时长 / N 最后回复时间 / O 超期), so the online/local column-letter trap is gone for A–M; the robot column is local-only at P. (Corrected 2026-11-13: alignment holds for A–M only — the online sheet's N/O/P are human-maintained columns and its Q takes local O; the local→online sync prompt maps by index, see the vault issue folder sync-prompt-20261113-v0.2.23.md.)
+- The acknowledgement timestamp drops out of the sheet but stays in the meta state and the Issue frontmatter; the 无机器人回复 label rule is unchanged (scanned open + no ack says so, unscanned/closed stay blank).
+
+## 0.2.22 - 2026-11-13
+
+- Renamed the ledger response columns on user directive: 机器人响应时间/机器人响应时长 → 机器人回复时间/机器人回复时长, 首次响应时间/首次响应时长 → 真人响应时间/真人响应时长, so the robot and human metrics read as two plainly-named column pairs (L/M and N/O).
+- Dropped the 无真人响应 placeholder from the human column: the cell now shows a timestamp or stays blank. The confirmed-negative fact remains in the meta state and still drives the 超期 clock; only the sheet spelling changed. 无机器人回复 and 从未回复 labels are untouched.
+
 ## 0.2.18 - 2026-11-05
 
 - Split the robot's acknowledgement from the human first response in the Excel ledger: the new 机器人响应时间 and 机器人响应时长 columns sit between 创建时间 and 首次响应时间, so a bot "已收到" is visible as its own fact instead of only being invisible. 首次响应时间 keeps its meaning — the first non-robot reply from someone other than the Issue author — and the ledger grew from 15 to 17 columns.
