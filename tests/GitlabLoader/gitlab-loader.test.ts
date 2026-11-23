@@ -293,11 +293,11 @@ describe('GitlabLoader', () => {
 		]);
 
 		// A prior auto-reply (posted by our own token account, not the author) counts as an
-		// other-person comment so we never double-post.
-		await expect(gitlabLoader.hasOtherPersonComment('docs', 16, 'partner_a')).resolves.toBe(true);
+		// existing acknowledgement so we never double-post.
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(true);
 	});
 
-	it('reports no other-person comment when only the author and system notes exist', async () => {
+	it('reports no skip when only the author and system notes exist', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
 		mockLoadAllPages.mockResolvedValueOnce([
@@ -305,7 +305,7 @@ describe('GitlabLoader', () => {
 			{body: 'label changed', author: {username: 'system'}, system: true},
 		]);
 
-		await expect(gitlabLoader.hasOtherPersonComment('docs', 16, 'partner_a')).resolves.toBe(false);
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(false);
 	});
 
 	it('detects a human response from another account', async () => {
@@ -315,7 +315,40 @@ describe('GitlabLoader', () => {
 			{body: 'we will fix this', author: {username: 'reviewer_b'}},
 		]);
 
-		await expect(gitlabLoader.hasOtherPersonComment('docs', 16, 'partner_a')).resolves.toBe(true);
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(true);
+	});
+
+	it('skips when the server-side acknowledgement lands on an Issue opened by the token account itself', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			// The user's server bot posts the same template + marker under the shared token
+			// account; when that account is also the Issue author, the other-person check
+			// alone would miss it — the acknowledgement content must suppress the duplicate.
+			{body: '已收到，感谢反馈，我们会尽快跟进。\n\n<!-- issuetracker-auto-reply:CPF-KMP-CMP/docs#16 -->', author: {username: 'vin_chen'}},
+		]);
+
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'vin_chen')).resolves.toBe(true);
+	});
+
+	it('skips when the author posted the acknowledgement template without any marker', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			{body: '已收到，感谢反馈，我们会尽快跟进。', author: {username: 'Partner_A'}},
+		]);
+
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(true);
+	});
+
+	it('still posts when the author only wrote a non-acknowledgement update', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			{body: '补充一下复现步骤：先打开设置页', author: {username: 'Partner_A'}},
+		]);
+
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(false);
 	});
 
 	it('loads repo issues with the GitHub repository endpoint when configured against GitHub', async () => {

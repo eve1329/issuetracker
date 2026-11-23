@@ -195,12 +195,17 @@ export default class GitlabLoader {
 	}
 
 	/**
-	 * Live pre-post gate for the internal auto-reply: true when anyone other than the Issue
-	 * author has already commented (a previous auto-reply marker comment or a real human
-	 * response). The locally persisted first-response value can be stale when a comment
-	 * backfill was rate-limited, so the delivery decision must be re-verified against the API.
+	 * Live pre-post gate for the internal auto-reply: true when the Issue already carries a
+	 * non-system comment that either matches the acknowledgement content (the hidden marker or
+	 * the configured template text) — regardless of who posted it, so the user's server-side
+	 * bot posting the same "已收到" counts as our own reply and suppresses a duplicate — or
+	 * comes from anyone other than the Issue author (a real human response). Content matching
+	 * mirrors findIssueResponseTimestamps, keeping the gate and the ledger's robot column on
+	 * one definition of "acknowledgement". The locally persisted first-response value can be
+	 * stale when a comment backfill was rate-limited, so the delivery decision must be
+	 * re-verified against the API.
 	 */
-	async hasOtherPersonComment(repoName: string, issueIid: number, issueAuthorUsername: string): Promise<boolean> {
+	async shouldSkipInternalAutoReply(repoName: string, issueIid: number, issueAuthorUsername: string): Promise<boolean> {
 		const comments = await GitlabApi.loadAllPages<IssueComment>(
 			this.getIssueCommentsUrl(repoName, issueIid),
 			this.settings.gitlabToken,
@@ -208,6 +213,15 @@ export default class GitlabLoader {
 
 		const authorUsername = issueAuthorUsername.trim().toLowerCase();
 		return comments.some((comment) => {
+			if (comment.system) {
+				return false;
+			}
+			if (isInternalIssueAutoReplyComment(
+				comment.body ?? comment.note,
+				this.settings.internalIssueAutoReplyTemplate,
+			)) {
+				return true;
+			}
 			const commenterUsername = (
 				comment.author?.username
 				?? comment.author?.login
@@ -215,9 +229,7 @@ export default class GitlabLoader {
 				?? comment.user?.username
 				?? ''
 			).trim().toLowerCase();
-			return !comment.system
-				&& Boolean(commenterUsername)
-				&& commenterUsername !== authorUsername;
+			return Boolean(commenterUsername) && commenterUsername !== authorUsername;
 		});
 	}
 

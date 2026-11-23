@@ -2,6 +2,10 @@
 
 All notable changes to this local IssueTracker fork are documented in this file.
 
+## 0.2.25 - 2026-11-23
+
+- The internal auto-reply's live pre-post gate now recognises acknowledgements by content, not only by commenter identity: any non-system comment matching the auto-reply marker or the configured template text («已收到，感谢反馈，我们会尽快跟进。») suppresses the local reply — including the identical acknowledgement posted by the user's server-side bot, and including one that lands on an Issue opened by the token account itself (user directive 2026-11-23: 「有人回复已收到…都算你的，记录到 excel 表里面，然后你这边就不用回复了」). Renamed `hasOtherPersonComment` → `shouldSkipInternalAutoReply` to match the broadened semantics; the ledger's robot column already partitioned acks by content, so the gate and the metric now share one definition. No extra API request: the gate reuses its single comment scan.
+
 ## 0.2.24 - 2026-11-13
 
 - REVERTED v0.2.23's merge-and-move on user directive (「本地表是在线表的来源，不要有过大的改动」): the ledger is back to the **17-column A–Q contract** the Tencent-Docs sync prompt pins (L/M 机器人回复时间/时长, N/O 真人响应时间/时长, P 最后回复时间, Q 超期) — i.e. the v0.2.22 layout. The user's original sync prompt works against it unchanged; the 16-column experiment and its updated-prompt file are void.

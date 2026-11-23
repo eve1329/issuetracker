@@ -240,8 +240,9 @@ export default class GitlabIssuesPlugin extends Plugin {
 				const body = formatInternalIssueAutoReply(this.settings.internalIssueAutoReplyTemplate, issue);
 				// Re-verify against the live API: the persisted first-response value can be stale
 				// when a comment backfill was rate-limited, and we must never reply on top of an
-				// existing human answer or a previous auto-reply.
-				if (!await loader.hasOtherPersonComment(issue.sourceRepo, issue.iid, issue.authorUsername)) {
+				// existing human answer or acknowledgement — including the same "已收到" posted
+				// by the user's server-side bot, which counts as our own reply.
+				if (!await loader.shouldSkipInternalAutoReply(issue.sourceRepo, issue.iid, issue.authorUsername)) {
 					await loader.postIssueComment(
 						issue.sourceRepo,
 						issue.iid,

@@ -401,7 +401,7 @@ export default class SyncService {
 		// must NOT disable them — that is exactly what starved the auto-reply for weeks while
 		// responses were slow, because the backfill burst tripped GitCode's 429 limit and the
 		// resulting 'degraded' status gated the safety net off. Posting is separately guarded
-		// by a live comment re-check (hasOtherPersonComment) so a stale first-response value
+		// by a live comment re-check (shouldSkipInternalAutoReply) so a stale first-response value
 		// can never cause a duplicate or wrong auto-reply.
 		const downstreamHealthy = memberSyncStatus !== 'degraded'
 			&& failedRepos.length === 0
