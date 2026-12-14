@@ -2,11 +2,12 @@ import GitlabApi from "./gitlab-api";
 import {GitlabIssue} from "./issue";
 import {App} from "obsidian";
 import Filesystem from "../filesystem";
-import {GitCodeOrgRepository, Issue, IssueComment} from "./issue-types";
+import {GitCodeOrgRepository, Issue, IssueComment, PullLinkedIssue, PullRequest} from "./issue-types";
 import {GitlabIssuesSettings} from "../SettingsTab/settings-types";
 import {detectGitHost, getGitlabApiVersion} from "../SettingsTab/settings";
 import {logger} from "../utils/utils";
-import {findIssueResponseTimestamps, IssueResponseTimestamps} from '../Issues/first-response';
+import {buildIssueTimeline, CommentParty, IssueTimeline} from '../Issues/issue-timeline';
+import {parseIssueKeyFromHtmlUrl, PullRequestSummary} from '../Issues/pull-links';
 import {isInternalIssueAutoReplyComment} from '../Notifications/internal-issue-auto-reply';
 
 export default class GitlabLoader {
@@ -149,41 +150,107 @@ export default class GitlabLoader {
 	}
 
 	/**
-	 * One comment scan yields the human reply window and the robot's acknowledgement time.
-	 * Splitting them into two calls would double the comment requests per Issue, which is exactly
-	 * the budget that GitCode's 50-requests/min limit and this plugin's own pacing are built
-	 * around.
+	 * One comment scan yields every reply metric the ledger needs — the human reply window, the
+	 * robot's acknowledgement, who answered first, and the member/partner round trips behind
+	 * 伙伴停留时间. Splitting them into separate calls would multiply the comment requests per
+	 * Issue, which is exactly the budget that GitCode's 50-requests/min limit and this plugin's
+	 * own pacing are built around.
 	 */
-	async loadIssueResponseTimestamps(
+	async loadIssueTimeline(
 		repoName: string,
 		issueIid: number,
 		issueAuthorUsername: string,
-	): Promise<IssueResponseTimestamps> {
-		const comments = await GitlabApi.loadAllPages<IssueComment>(
-			this.getIssueCommentsUrl(repoName, issueIid),
-			this.settings.gitlabToken,
-		);
+		classifyParty: (username: string) => CommentParty,
+	): Promise<IssueTimeline> {
+		const comments = await this.loadIssueComments(repoName, issueIid);
 
-		return findIssueResponseTimestamps(issueAuthorUsername, comments
-			.map((comment) => ({
+		return buildIssueTimeline(
+			issueAuthorUsername,
+			comments.map((comment) => ({
 				authorUsername: comment.author?.username
 					?? comment.author?.login
 					?? comment.user?.login
 					?? comment.user?.username
 					?? '',
+				authorName: comment.author?.name ?? comment.user?.name ?? '',
 				createdAt: comment.created_at ?? '',
 				isSystem: Boolean(comment.system),
 				// Tag the plugin's own auto-reply instead of dropping it. It is posted with our
 				// token account (not the Issue author), so counting it as a human reply would
 				// report the bot's "已收到" as the first human response and mask real 48h+
-				// responsiveness — yet its timestamp is exactly what the ledger's 机器人回复时间
-				// column has to show (and since the 2026-11-09 口径 the ledger merges it into the
-				// 超期 baseline separately from the human columns), so it must survive the scan.
+				// responsiveness — yet its timestamp is exactly what the ledger's robot column
+				// has to show, so it must survive the scan.
 				isAutoReply: isInternalIssueAutoReplyComment(
 					comment.body ?? comment.note,
 					this.settings.internalIssueAutoReplyTemplate,
 				),
-			})));
+			})),
+			classifyParty,
+		);
+	}
+
+	private loadIssueComments(repoName: string, issueIid: number) {
+		return GitlabApi.loadAllPages<IssueComment>(
+			this.getIssueCommentsUrl(repoName, issueIid),
+			this.settings.gitlabToken,
+		);
+	}
+
+	/**
+	 * Pull requests of a repository, newest first. GitLab's v4 API uses merge requests and has
+	 * no `/pulls/{n}/issues` counterpart, so linkage is simply not collected there.
+	 */
+	async loadRepoPulls(repoName: string): Promise<PullRequestSummary[]> {
+		const url = this.getRepoPullsUrl(repoName);
+		if (!url) {
+			return [];
+		}
+
+		const pulls = await GitlabApi.loadAllPages<PullRequest>(url, this.settings.gitlabToken);
+		return pulls
+			.map((pull) => ({
+				number: Number(pull.number ?? pull.iid ?? 0),
+				htmlUrl: pull.html_url ?? pull.web_url ?? '',
+				title: pull.title ?? '',
+				body: pull.body ?? '',
+				updatedAt: pull.updated_at ?? '',
+			}))
+			.filter((pull) => Number.isSafeInteger(pull.number) && pull.number > 0);
+	}
+
+	/** Issue keys (`repo#iid`) GitCode links to a pull request; [] when the host has no such API. */
+	async loadPullLinkedIssueKeys(repoName: string, pullNumber: number): Promise<string[]> {
+		const url = this.getPullLinkedIssuesUrl(repoName, pullNumber);
+		if (!url) {
+			return [];
+		}
+
+		const issues = await GitlabApi.loadAllPages<PullLinkedIssue>(url, this.settings.gitlabToken);
+		const issueKeys = new Set<string>();
+		for (const issue of issues) {
+			const issueKey = parseIssueKeyFromHtmlUrl(issue.html_url ?? issue.web_url);
+			if (issueKey) {
+				issueKeys.add(issueKey);
+			}
+		}
+
+		return [...issueKeys];
+	}
+
+	getRepoPullsUrl(repoName: string) {
+		const apiBaseUrl = this.getApiBaseUrl();
+		const host = this.getHost();
+
+		if (host === 'gitlab' || (host === 'unknown' && this.getApiVersion() === 'v4')) {
+			return '';
+		}
+
+		return `${apiBaseUrl}/repos/${encodeURIComponent(this.settings.orgName)}/${encodeURIComponent(repoName)}/pulls?state=all`;
+	}
+
+	getPullLinkedIssuesUrl(repoName: string, pullNumber: number) {
+		const pullsUrl = this.getRepoPullsUrl(repoName);
+		return pullsUrl ? `${pullsUrl.split('?')[0]}/${pullNumber}/issues` : '';
 	}
 
 	async postIssueComment(repoName: string, issueIid: number, body: string): Promise<void> {
@@ -206,10 +273,7 @@ export default class GitlabLoader {
 	 * re-verified against the API.
 	 */
 	async shouldSkipInternalAutoReply(repoName: string, issueIid: number, issueAuthorUsername: string): Promise<boolean> {
-		const comments = await GitlabApi.loadAllPages<IssueComment>(
-			this.getIssueCommentsUrl(repoName, issueIid),
-			this.settings.gitlabToken,
-		);
+		const comments = await this.loadIssueComments(repoName, issueIid);
 
 		const authorUsername = issueAuthorUsername.trim().toLowerCase();
 		return comments.some((comment) => {

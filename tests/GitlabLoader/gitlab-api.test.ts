@@ -340,4 +340,147 @@ describe('GitlabApi', () => {
 			expect(mockRequestUrl).toHaveBeenCalledTimes(3);
 		});
 	});
+
+	describe('read token pool', () => {
+		const okResponse = (json: unknown) => ({
+			status: 200,
+			headers: {},
+			json: Promise.resolve(json),
+			text: '',
+		} as unknown as RequestUrlResponse);
+		const commentUrl = 'https://gitcode.com/api/v5/repos/CPF-KMP-CMP/docs/issues/16/comments';
+		const readParams = (token: string): RequestUrlParam => ({
+			url: mockUrl,
+			headers: {'PRIVATE-TOKEN': token},
+			throw: false,
+		});
+
+		it('spreads reads across the pooled tokens so two reads never queue behind each other', async () => {
+			let nowMs = 0;
+			const slept: number[] = [];
+			GitlabApi.setReadTokenPool(['token-a', 'token-b']);
+			GitlabApi.configureRateLimit({
+				requestsPerMinute: 60, // one slot per 1000ms, per token
+				sleep: async (ms: number) => { slept.push(ms); nowMs += ms; },
+				now: () => nowMs,
+			});
+			mockRequestUrl.mockResolvedValue(okResponse([]));
+
+			await GitlabApi.load(mockUrl, 'token-a');
+			await GitlabApi.load(mockUrl, 'token-a');
+
+			// Both pooled tokens still had a free slot, so neither read waited.
+			expect(slept).toEqual([]);
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(1, readParams('token-a'));
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(2, readParams('token-b'));
+
+			// The third read has to wait for the next 1000ms slot of whichever token frees up first.
+			await GitlabApi.load(mockUrl, 'token-a');
+			expect(slept).toEqual([1000]);
+			expect(mockRequestUrl).toHaveBeenCalledTimes(3);
+		});
+
+		it('keeps the passed token when the pool is empty', async () => {
+			let nowMs = 0;
+			const slept: number[] = [];
+			GitlabApi.setReadTokenPool([]);
+			GitlabApi.configureRateLimit({
+				requestsPerMinute: 60,
+				sleep: async (ms: number) => { slept.push(ms); nowMs += ms; },
+				now: () => nowMs,
+			});
+			mockRequestUrl.mockResolvedValue(okResponse([]));
+
+			await GitlabApi.load(mockUrl, mockToken);
+			await GitlabApi.load(mockUrl, mockToken);
+			await GitlabApi.load(mockUrl, mockToken);
+
+			// Single bucket: exactly the pre-pool pacing behavior.
+			expect(slept).toEqual([1000, 1000]);
+			expect(mockRequestUrl).toHaveBeenCalledTimes(3);
+			expect(mockRequestUrl).toHaveBeenCalledWith(readParams(mockToken));
+		});
+
+		it('splits a comma-joined pool entry into separate pacing buckets', async () => {
+			let nowMs = 0;
+			const slept: number[] = [];
+			// The settings textarea can save one comma-joined line; it must not become one token.
+			GitlabApi.setReadTokenPool([' token-a, token-b ', 'token-a']);
+			GitlabApi.configureRateLimit({
+				requestsPerMinute: 60,
+				sleep: async (ms: number) => { slept.push(ms); nowMs += ms; },
+				now: () => nowMs,
+			});
+			mockRequestUrl.mockResolvedValue(okResponse([]));
+
+			await GitlabApi.load(mockUrl, 'token-a');
+			await GitlabApi.load(mockUrl, 'token-a');
+
+			expect(slept).toEqual([]);
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(1, readParams('token-a'));
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(2, readParams('token-b'));
+		});
+
+		it('writes comments through the pool as well (user directive 2026-12-14)', async () => {
+			const sleep = jest.fn().mockResolvedValue(undefined);
+			GitlabApi.setReadTokenPool(['token-a', 'token-b']);
+			GitlabApi.configureRateLimit({requestsPerMinute: 0, sleep});
+			mockRequestUrl.mockResolvedValue({
+				status: 201,
+				json: Promise.resolve({id: 42}),
+				text: 'Created',
+			} as RequestUrlResponse);
+
+			await expect(GitlabApi.create(commentUrl, 'token-primary', {body: '已收到'})).resolves.toEqual({id: 42});
+			const firstWrite = (mockRequestUrl.mock.calls[0] as unknown as RequestUrlParam[])[0];
+			// 池里最早可用的令牌拿到这次写入；限速关掉时就是池的第一个。
+			expect(firstWrite.headers).toEqual({
+				'PRIVATE-TOKEN': 'token-a',
+				'Content-Type': 'application/x-www-form-urlencoded',
+			});
+			expect(firstWrite.body).toBe('body=%E5%B7%B2%E6%94%B6%E5%88%B0');
+
+			// Gitee carries the token in the URL instead of a header: the pooled token lands there too.
+			mockRequestUrl.mockClear();
+			await GitlabApi.create('https://gitee.com/api/v5/repos/openai/codex/issues/1/comments', 'token-primary', {body: '已收到'});
+			const giteeCall = (mockRequestUrl.mock.calls[0] as unknown as RequestUrlParam[])[0];
+			expect(giteeCall.url).toBe('https://gitee.com/api/v5/repos/openai/codex/issues/1/comments?access_token=token-a');
+			expect(giteeCall.headers).toEqual({Authorization: 'token token-a', 'Content-Type': 'application/json'});
+		});
+
+		it('defers only the token that answered 429, leaving the other pooled tokens free', async () => {
+			const slept: number[] = [];
+			GitlabApi.setReadTokenPool(['token-a', 'token-b']);
+			GitlabApi.configureRateLimit({
+				requestsPerMinute: 60, // one slot per 1000ms, per token
+				maxRetries: 2,
+				baseRetryDelayMs: 1000,
+				// The clock stays put on purpose: this asserts which token's slot was deferred,
+				// not how wall-clock time drifts while backing off.
+				sleep: async (ms: number) => { slept.push(ms); },
+				now: () => 0,
+			});
+			mockRequestUrl
+				.mockResolvedValueOnce({
+					status: 429,
+					headers: {'retry-after': '5'},
+					json: Promise.resolve(null),
+					text: 'slow down',
+				} as unknown as RequestUrlResponse)
+				.mockResolvedValue(okResponse([]));
+
+			await expect(GitlabApi.load(mockUrl, 'token-a')).resolves.toEqual([]);
+
+			// token-a answered 429: the retry already moved to token-b without waiting again.
+			expect(slept).toEqual([5000]);
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(1, readParams('token-a'));
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(2, readParams('token-b'));
+
+			// token-a stays deferred (5000ms), so the next read still uses token-b and waits
+			// only token-b's normal 1000ms slot instead of inheriting token-a's backoff.
+			await GitlabApi.load(mockUrl, 'token-a');
+			expect(slept).toEqual([5000, 1000]);
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(3, readParams('token-b'));
+		});
+	});
 });

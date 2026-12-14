@@ -6,12 +6,30 @@ import MemberLoader from "../Members/member-loader";
 import {GitlabIssuesSettings} from "../SettingsTab/settings-types";
 import {InternalMemberIndex} from "../Members/member-types";
 import {classifyIssue, matchInternalAuthor} from "../Classification/classification";
-import {buildKnownInternalUsernameSet, isIssueInternal} from '../Classification/internal-identity';
+import {
+	buildKnownInternalUsernameSet,
+	findInternalIssueEvidence,
+	isIssueInternal,
+	normalizeInternalMemberDirectory,
+	normalizeUsername,
+} from '../Classification/internal-identity';
 import {NormalizedIssueNote} from "../Issues/issue-note";
+import {CommentParty} from '../Issues/issue-timeline';
+import {parseIssueSeverity} from '../Issues/issue-severity';
+import {extractLabelNames} from '../Issues/issue-labels';
+import {
+	buildIssuePullUrlMap,
+	normalizePullLinkIndex,
+	PullLinkIndex,
+	rebuildRepoPullCache,
+	selectPullsToVerify,
+} from '../Issues/pull-links';
 import {buildDailyReport, buildDailyReportMarkdown} from "../Reports/daily-report-builder";
 import {buildAiBriefMarkdown} from "../Reports/ai-brief-builder";
 import {buildIssueLedger, IssueLedgerSerialState} from "../Reports/issue-ledger-builder";
 import {buildIssueLedgerXlsx} from "../Reports/issue-ledger-xlsx-builder";
+import {buildLegacyIssueLedger} from "../Reports/issue-ledger-legacy-builder";
+import {buildLegacyIssueLedgerXlsx} from "../Reports/issue-ledger-legacy-xlsx-builder";
 import {buildIssueClosureNotice, IssueClosureState} from "../Reports/issue-closure-notice-builder";
 import {buildInternalMemberIdentityReview} from "../Reports/internal-member-identity-review-builder";
 import {buildIssueKey, isOnOrAfterStartMonth, normalizeStartMonth} from '../Issues/issue-scope';
@@ -34,6 +52,7 @@ import {
 	queueInternalIssueAutoReplies,
 } from '../Notifications/internal-issue-auto-reply';
 import {logger} from "../utils/utils";
+import GitlabApi from "../GitlabLoader/gitlab-api";
 
 export type SyncProgressPhase = 'starting' | 'members' | 'issues' | 'issue-files' | 'reports' | 'ledger' | 'closing' | 'complete';
 
@@ -96,6 +115,14 @@ export default class SyncService {
 	// fails to bump updated_at for a comment. Verified on GitCode 2026-11-04: posting a
 	// comment moves the Issue's updated_at to the comment time.
 	private static readonly LAST_RESPONSE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+	// Pull-request linkage is refreshed per repository at most once a day: the pull list is one
+	// request per 100 pull requests, while the authoritative PR→Issues check is one request per
+	// pull request, so the expensive part is budgeted per sync instead. 240 checks cost about six
+	// minutes at the 40-requests/min limiter — still far below the 15-minute sync interval — and
+	// drain a first-time backlog of ~1000 pull requests in a handful of syncs instead of ~17
+	// (user decision 2026-12-14; the previous 60-per-sync cap took about four hours).
+	private static readonly PULL_LINK_REPO_SCAN_STALE_MS = 24 * 60 * 60 * 1000;
+	private static readonly PULL_LINK_VERIFY_BUDGET_PER_SYNC = 240;
 
 	private readonly fs: Filesystem;
 	private readonly loader: GitlabLoader;
@@ -113,6 +140,10 @@ export default class SyncService {
 
 	async run(): Promise<SyncRunResult> {
 		this.reportProgress('starting', 0, '开始同步 Issue');
+		// Spread read requests across the pooled tokens before members/issues are fetched;
+		// MemberLoader shares this GitlabApi, so its reads benefit too. Comments keep the
+		// primary token. No teardown needed: the next sync sets the pool again.
+		GitlabApi.setReadTokenPool([this.settings.gitlabToken, ...(this.settings.gitlabReadTokens ?? [])]);
 		const reportDate = new Date().toISOString().slice(0, 10);
 		const syncTime = new Date().toISOString();
 		const dailyReportsFolder = `${this.settings.reportsFolder}/daily`;
@@ -185,12 +216,20 @@ export default class SyncService {
 				warningMessages.push(`Failed to sync ${repoName}: ${this.getErrorMessage(error)}`);
 			}
 		}
-		this.reportProgress('issue-files', 55, '正在写入 Issue 文件');
+		this.reportProgress('issue-files', 55, '正在准备 Issue 数据');
 
 		const existingIssueNotes = await this.fs.readIssueNotes();
 		const existingNotesByKey = new Map(
 			existingIssueNotes.map((note) => [this.buildIssueKey(note.sourceRepo, note.iid), note]),
 		);
+		const pullLinkIndex = await this.refreshPullLinkIndex(
+			repoNames,
+			syncTime,
+			warningMessages,
+			this.buildExternalIssueKeySet(existingIssueNotes),
+		);
+		const issuePullUrls = buildIssuePullUrlMap(pullLinkIndex);
+		const classifyParty = this.buildCommentPartyClassifier(internalMembers);
 		const startMonth = normalizeStartMonth(this.settings.issueLedgerStartMonth);
 		const previousTrackedIssueKeys = normalizeStartMonth(previousLedgerState?.startMonth) === startMonth
 			? new Set(Object.keys(previousLedgerState?.serialByIssueKey ?? {}))
@@ -201,6 +240,11 @@ export default class SyncService {
 			for (const issue of issues) {
 				const note = this.normalizeIssue(issue, repoName, internalMembers, existingNotesByKey);
 				const existingNote = existingNotesByKey.get(this.buildIssueKey(note.sourceRepo, note.iid));
+				// Whether an Issue has a linked pull request is only a fact once its repository's
+				// pull requests have been scanned; until then the ledger leaves the cells blank
+				// instead of claiming 否.
+				note.relatedPulls = issuePullUrls.get(`${note.sourceRepo}#${note.iid}`) ?? [];
+				note.pullLinksCheckedAt = pullLinkIndex.repos[note.sourceRepo]?.scannedAt ?? '';
 				normalizedNotes.push(note);
 				if (this.shouldScanComments(note, existingNote, previousTrackedIssueKeys, startMonth, syncTimeMs)) {
 					commentScanCandidates.push({
@@ -213,9 +257,9 @@ export default class SyncService {
 		}
 
 		if (commentScanCandidates.length > 0) {
-			this.reportProgress('issue-files', 58, `正在补充回复时间（${commentScanCandidates.length} 条）`);
+			this.reportProgress('issue-files', 58, `正在补充回复时间（0/${commentScanCandidates.length} 条）`);
 		}
-		const commentScanResult = await this.loadCommentScans(commentScanCandidates, syncTime);
+		const commentScanResult = await this.loadCommentScans(commentScanCandidates, syncTime, classifyParty);
 		for (const [candidateIndex, note] of commentScanResult.notes.entries()) {
 			normalizedNotes[commentScanCandidates[candidateIndex].noteIndex] = note;
 		}
@@ -229,7 +273,9 @@ export default class SyncService {
 		if (this.settings.purgeIssues) {
 			try {
 				const successfulRepos = repoNames.filter((repoName) => !failedRepoSet.has(repoName));
-				await this.fs.purgeIssueNotes(successfulRepos);
+				await this.fs.purgeIssueNotes(successfulRepos, (completed, total) => {
+					this.reportProgress('issue-files', 67, `正在清理旧 Issue 文件（${completed}/${total}）`);
+				});
 			} catch (error) {
 				issueStorageFailed = true;
 				const message = `Failed to purge issue notes: ${this.getErrorMessage(error)}`;
@@ -238,7 +284,9 @@ export default class SyncService {
 			}
 		}
 
-		const issueWriteFailures = await this.fs.writeIssueNotes(normalizedNotes);
+		const issueWriteFailures = await this.fs.writeIssueNotes(normalizedNotes, (completed, total) => {
+			this.reportProgress('issue-files', 67, `正在写入 Issue 文件（${completed}/${total}）`);
+		});
 		if (issueWriteFailures.length > 0) {
 			issueStorageFailed = true;
 			for (const failure of issueWriteFailures) {
@@ -303,14 +351,17 @@ export default class SyncService {
 		this.reportProgress('ledger', 82, '正在准备 Excel 台账');
 		try {
 			persistedNotes ??= await this.fs.readIssueNotes();
-			const ledger = buildIssueLedger(persistedNotes, {
+			const ledgerSettings = {
 				internalMemberDirectory: this.settings.internalMemberDirectory,
 				internalUserWhitelist: this.settings.internalUserWhitelist,
 				partnerMemberDirectory: this.settings.partnerMemberDirectory,
 				startMonth: this.settings.issueLedgerStartMonth,
 				overdueDays: this.settings.issueOverdueDays,
+				// 旧版 18 列台账的「超期」列仍在用这个阈值（新版台账已无超期列）。
+				issueOverdueDays: this.settings.issueOverdueDays,
 				referenceTime: syncTime,
-			}, previousLedgerState);
+			};
+			const ledger = buildIssueLedger(persistedNotes, ledgerSettings, previousLedgerState);
 
 			// Persist serials before Excel so a retry cannot reallocate them, but retain the
 			// last durable state baseline until the Excel file itself has been written.
@@ -322,6 +373,21 @@ export default class SyncService {
 			ledgerWriteStage = 'xlsx';
 			this.reportProgress('ledger', 94, '正在写入 Excel 台账');
 			await this.fs.writeBinary(`${this.settings.reportsFolder}/issue-ledger.xlsx`, buildIssueLedgerXlsx(ledger.rows));
+			// 旧版 18 列台账（用户 2026-12-14：与新版并行输出，对标线上腾讯文档「工作表1」）。它单独
+			// try/catch：这张表是线上手工表的镜像，写不出来只记一条 warning —— 既不影响刚写完的
+			// 24 列新版台账，也不把整轮同步判成 degraded。
+			try {
+				await this.fs.writeBinary(
+					`${this.settings.reportsFolder}/issue-ledger-legacy.xlsx`,
+					buildLegacyIssueLedgerXlsx(
+						buildLegacyIssueLedger(persistedNotes, ledgerSettings, previousLedgerState),
+					),
+				);
+			} catch (legacyError) {
+				const message = `Failed to write legacy issue ledger: ${this.getErrorMessage(legacyError)}`;
+				warningMessages.push(message);
+				logger(message);
+			}
 			ledgerWriteStage = 'final-state';
 			await this.fs.writeJson(`${this.settings.metaFolder}/issue-ledger-state.json`, ledger.serialState);
 			ledgerWriteStage = 'cleanup';
@@ -557,8 +623,9 @@ export default class SyncService {
 	}
 
 	// One comment scan feeds every reply metric, so an Issue becomes a candidate when the
-	// first-response backfill, the ledger's 超期 clock, or the robot acknowledgement column still
-	// needs fresh data. Adding a metric must never add a second scan of the same comments.
+	// first-response backfill, the ledger's 超期 clock, the robot acknowledgement column, or the
+	// member/partner timeline still needs fresh data. Adding a metric must never add a second
+	// scan of the same comments.
 	private shouldScanComments(
 		note: NormalizedIssueNote,
 		existingNote: NormalizedIssueNote | undefined,
@@ -572,7 +639,8 @@ export default class SyncService {
 
 		return this.shouldLoadFirstResponse(note, existingNote, previouslyTrackedIssueKeys, nowMs)
 			|| this.shouldLoadLastResponse(note, nowMs)
-			|| this.shouldLoadAutoReply(note, nowMs);
+			|| this.shouldLoadAutoReply(note, nowMs)
+			|| this.shouldLoadTimeline(note, nowMs);
 	}
 
 	private shouldLoadFirstResponse(
@@ -661,6 +729,160 @@ export default class SyncService {
 		return nowMs - checkedAtMs >= SyncService.LAST_RESPONSE_STALE_MS;
 	}
 
+	// The ledger's 首次响应人 / CPF 首次回复时间 / 伙伴再次回复时间 / 伙伴停留时间 columns all come
+	// from one timeline scan. The ledger now carries every Issue (user directive 2026-12-14: 全量
+	// 数据), so closed Issues are scanned too — that is a one-time backfill of the closed history
+	// (~1700 requests at the 40/min limiter). An Issue that was never scanned is scanned once;
+	// after that only new activity (GitCode bumps updated_at on every comment) or a stale open
+	// Issue re-opens it.
+	private shouldLoadTimeline(note: NormalizedIssueNote, nowMs: number): boolean {
+		const isClosed = note.state.trim().toLowerCase() === 'closed';
+		const checkedAtMs = Date.parse(note.timelineCheckedAt ?? '');
+		if (!Number.isFinite(checkedAtMs)) {
+			return true;
+		}
+
+		const updatedAtMs = Date.parse(note.updatedAt);
+		if (Number.isFinite(updatedAtMs) && updatedAtMs > checkedAtMs) {
+			return true;
+		}
+
+		return !isClosed && nowMs - checkedAtMs >= SyncService.LAST_RESPONSE_STALE_MS;
+	}
+
+	/**
+	 * 成员 = 内部账号（成员目录 / 白名单 / 协作者目录）且不在伙伴目录里；伙伴 = 其余所有真人
+	 * （外部、卓易伙伴、提问人本人）。伙伴目录优先于内部白名单，因为卓易账号两边都登记，而
+	 * 台账「内外部」列也把卓易单列。
+	 */
+	private buildCommentPartyClassifier(internalMembers: InternalMemberIndex) {
+		const partnerUsernames = new Set(normalizeInternalMemberDirectory(this.settings.partnerMemberDirectory).keys());
+		const internalUsernames = buildKnownInternalUsernameSet(this.settings);
+		for (const username of Object.keys(internalMembers.usernames ?? {})) {
+			const normalized = normalizeUsername(username);
+			if (normalized) {
+				internalUsernames.add(normalized);
+			}
+		}
+
+		return (username: string): CommentParty => {
+			const normalized = normalizeUsername(username);
+			if (!normalized || partnerUsernames.has(normalized)) {
+				return 'partner';
+			}
+			return internalUsernames.has(normalized) ? 'member' : 'partner';
+		};
+	}
+
+	/**
+	 * Issue keys (`repo#iid`) whose author is not one of ours: 外部伙伴 and 卓易 partners. The
+	 * pull-request verification budget is spent on these first (user directive 2026-12-14), so the
+	 * rows external partners care about get their 是否关联 pr / pr 链接 before the internal ones.
+	 * This mirrors the ledger's 内外部 verdict closely enough to order work; it is not the verdict
+	 * itself.
+	 */
+	private buildExternalIssueKeySet(notes: NormalizedIssueNote[]) {
+		const partnerUsernames = new Set(normalizeInternalMemberDirectory(this.settings.partnerMemberDirectory).keys());
+		const internalUsernames = buildKnownInternalUsernameSet(this.settings);
+		const externalIssueKeys = new Set<string>();
+
+		for (const note of notes) {
+			const username = normalizeUsername(note.authorUsername);
+			const isExternal = !username
+				|| partnerUsernames.has(username)
+				|| (!internalUsernames.has(username)
+					&& !note.isInternalAuthor
+					&& !findInternalIssueEvidence(note.title));
+			if (isExternal) {
+				externalIssueKeys.add(`${note.sourceRepo}#${note.iid}`);
+			}
+		}
+
+		return externalIssueKeys;
+	}
+
+	private cacheLacksPriorityHints(cache: {pulls: Record<string, {hintIssueKeys?: string[]}>} | undefined) {
+		return Boolean(cache) && Object.values(cache?.pulls ?? {}).some((entry) => entry.hintIssueKeys === undefined);
+	}
+
+	/**
+	 * Refreshes the Issue↔pull-request index. Listing a repository's pull requests is cheap (one
+	 * request per 100 pull requests) and happens at most once a day; the authoritative
+	 * PR→Issues check costs one request per pull request, so it is budgeted per sync and cached
+	 * until the pull request's updated_at moves. Failures only add a warning: a missing link must
+	 * never degrade the sync or the auto-reply safety net.
+	 */
+	private async refreshPullLinkIndex(
+		repoNames: string[],
+		syncTime: string,
+		warningMessages: string[],
+		priorityIssueKeys: ReadonlySet<string>,
+	): Promise<PullLinkIndex> {
+		const indexPath = `${this.settings.metaFolder}/pull-links.json`;
+		const index = normalizePullLinkIndex(await this.fs.readJson<unknown>(indexPath));
+		const nowMs = Date.parse(syncTime);
+		let remainingBudget = SyncService.PULL_LINK_VERIFY_BUDGET_PER_SYNC;
+
+		for (const [repoIndex, repoName] of repoNames.entries()) {
+			const previousCache = index.repos[repoName];
+			const scannedAtMs = Date.parse(previousCache?.scannedAt ?? '');
+			const repoScanStale = !Number.isFinite(scannedAtMs)
+				|| nowMs - scannedAtMs >= SyncService.PULL_LINK_REPO_SCAN_STALE_MS
+				// A cache written before priority hints existed cannot be ordered by them, so it is
+				// re-listed once.
+				|| this.cacheLacksPriorityHints(previousCache);
+
+			this.reportProgress(
+				'issue-files',
+				55,
+				`正在核查 PR 关联（${repoIndex + 1}/${repoNames.length} 仓：${repoName}）`,
+			);
+
+			if (repoScanStale) {
+				try {
+					const pulls = await this.loader.loadRepoPulls(repoName);
+					index.repos[repoName] = rebuildRepoPullCache(previousCache, pulls, syncTime, repoName);
+				} catch (error) {
+					const message = `Failed to list pull requests for ${repoName}: ${this.getErrorMessage(error)}`;
+					warningMessages.push(message);
+					logger(message);
+					continue;
+				}
+			}
+
+			const cache = index.repos[repoName];
+			if (!cache) {
+				continue;
+			}
+
+			const pullsToVerify = selectPullsToVerify(cache, remainingBudget, priorityIssueKeys);
+			let verifiedHere = 0;
+			for (const pullNumber of pullsToVerify) {
+				const entry = cache.pulls[String(pullNumber)];
+				remainingBudget -= 1;
+				verifiedHere += 1;
+				// One request per pull request at 40/min makes this the longest phase of a steady-state
+				// sync; without a counter it looks exactly like a hang.
+				this.reportProgress(
+					'issue-files',
+					56,
+					`正在校验 PR 关联（${repoName} ${verifiedHere}/${pullsToVerify.length}，本轮预算剩 ${remainingBudget}）`,
+				);
+				try {
+					entry.issueKeys = await this.loader.loadPullLinkedIssueKeys(repoName, pullNumber);
+					entry.verified = true;
+				} catch (error) {
+					const message = `Failed to resolve linked issues for ${repoName} !${pullNumber}: ${this.getErrorMessage(error)}`;
+					warningMessages.push(message);
+					logger(message);
+				}
+			}
+		}
+
+		await this.fs.writeJson(indexPath, index);
+		return index;
+	}
+
 	private buildPreExcelLedgerState(
 		currentState: IssueLedgerSerialState,
 		previousState: IssueLedgerSerialState | null,
@@ -682,6 +904,7 @@ export default class SyncService {
 	private async loadCommentScans(
 		candidates: CommentScanCandidate[],
 		syncTime: string,
+		classifyParty: (username: string) => CommentParty,
 	): Promise<CommentScanResult> {
 		if (candidates.length === 0) {
 			return {notes: [], failureCount: 0, failureExample: ''};
@@ -689,8 +912,20 @@ export default class SyncService {
 
 		const notes = new Array<NormalizedIssueNote>(candidates.length);
 		let nextIndex = 0;
+		let completed = 0;
 		let failureCount = 0;
 		let failureExample = '';
+		// The scan is the longest phase of a first sync (one comments request per Issue, paced by
+		// the 40-requests/min limiter), so progress has to move while it runs — a single "58%"
+		// report made a healthy hour-long backfill look exactly like a hang.
+		const reportEvery = Math.max(1, Math.floor(candidates.length / 100));
+		const reportScanProgress = () => {
+			if (completed % reportEvery !== 0 && completed !== candidates.length) {
+				return;
+			}
+			const percent = 58 + Math.round((completed / candidates.length) * 9);
+			this.reportProgress('issue-files', percent, `正在补充回复时间（${completed}/${candidates.length} 条）`);
+		};
 		const worker = async () => {
 			while (nextIndex < candidates.length) {
 				const candidateIndex = nextIndex;
@@ -698,30 +933,50 @@ export default class SyncService {
 				const candidate = candidates[candidateIndex];
 
 				try {
-					const responses = await this.loader.loadIssueResponseTimestamps(
+					const timeline = await this.loader.loadIssueTimeline(
 						candidate.repoName,
 						candidate.note.iid,
 						candidate.note.authorUsername,
+						classifyParty,
 					);
+					// A scan that saw no usable comment at all is treated as "no evidence": keep the
+					// recorded timeline so a partial read cannot erase it, exactly like the
+					// first-response fields below.
+					const timelineFields = timeline.readableCommentCount > 0
+						? {
+							firstResponderUsername: timeline.firstResponderUsername,
+							firstResponderName: timeline.firstResponderName,
+							cpfFirstReplyAt: timeline.cpfFirstReplyAt,
+							partnerNextReplyAt: timeline.partnerNextReplyAt,
+							lastPartnerReplyAt: timeline.lastPartnerReplyAt,
+							lastMemberReplyAt: timeline.lastMemberReplyAt,
+							partnerStayMs: timeline.partnerStayMs,
+						}
+						: {};
 					notes[candidateIndex] = {
 						...candidate.note,
 						// An empty scan result never erases recorded history: keep the previous
 						// value so a deleted comment page or a partial read cannot reset a clock.
-						firstResponseAt: responses.firstResponseAt || candidate.note.firstResponseAt,
+						firstResponseAt: timeline.firstResponseAt || candidate.note.firstResponseAt,
 						firstResponseCheckedAt: syncTime,
-						lastResponseAt: responses.lastResponseAt || candidate.note.lastResponseAt,
+						lastResponseAt: timeline.lastResponseAt || candidate.note.lastResponseAt,
 						lastResponseCheckedAt: syncTime,
 						// `?? ''` also covers notes written before this column existed.
-						firstAutoReplyAt: responses.firstAutoReplyAt
+						firstAutoReplyAt: timeline.firstAutoReplyAt
 							|| candidate.note.firstAutoReplyAt
 							|| '',
 						autoReplyCheckedAt: syncTime,
+						timelineCheckedAt: syncTime,
+						...timelineFields,
 					};
 				} catch (error) {
 					failureCount += 1;
 					failureExample ||= `${buildIssueKey(candidate.note)} (${this.getErrorMessage(error)})`;
 					notes[candidateIndex] = candidate.note;
 				}
+
+				completed += 1;
+				reportScanProgress();
 			}
 		};
 
@@ -762,6 +1017,7 @@ export default class SyncService {
 			state: issue.state,
 			createdAt: issue.created_at,
 			updatedAt: issue.updated_at,
+			closedAt: issue.finished_at ?? '',
 			webUrl,
 			projectId,
 			projectPath: this.resolveProjectPath(issue, repoName),
@@ -769,20 +1025,49 @@ export default class SyncService {
 			sourceRepo: repoName,
 			authorUsername,
 			authorName,
-				isInternalAuthor: internalAuthor.isInternalAuthor,
-				internalMatchedBy: internalAuthor.internalMatchedBy,
-				firstResponseAt: existingNote?.firstResponseAt ?? '',
-				firstResponseCheckedAt: existingNote?.firstResponseCheckedAt ?? '',
-				lastResponseAt: existingNote?.lastResponseAt ?? '',
-				lastResponseCheckedAt: existingNote?.lastResponseCheckedAt ?? '',
-				firstAutoReplyAt: existingNote?.firstAutoReplyAt ?? '',
-				autoReplyCheckedAt: existingNote?.autoReplyCheckedAt ?? '',
-				labels: this.normalizeLabels(issue.labels),
+			isInternalAuthor: internalAuthor.isInternalAuthor,
+			internalMatchedBy: internalAuthor.internalMatchedBy,
+			firstResponseAt: existingNote?.firstResponseAt ?? '',
+			firstResponseCheckedAt: existingNote?.firstResponseCheckedAt ?? '',
+			lastResponseAt: existingNote?.lastResponseAt ?? '',
+			lastResponseCheckedAt: existingNote?.lastResponseCheckedAt ?? '',
+			firstAutoReplyAt: existingNote?.firstAutoReplyAt ?? '',
+			autoReplyCheckedAt: existingNote?.autoReplyCheckedAt ?? '',
+			// A host that reports no comment count leaves the field unknown rather than 0, so the
+			// ledger can leave the cell blank instead of asserting an Issue has no comments.
+			commentCount: typeof issue.comments === 'number' ? issue.comments : existingNote?.commentCount,
+			severity: this.resolveSeverity(issue, existingNote),
+			firstResponderUsername: existingNote?.firstResponderUsername ?? '',
+			firstResponderName: existingNote?.firstResponderName ?? '',
+			cpfFirstReplyAt: existingNote?.cpfFirstReplyAt ?? '',
+			partnerNextReplyAt: existingNote?.partnerNextReplyAt ?? '',
+			lastPartnerReplyAt: existingNote?.lastPartnerReplyAt ?? '',
+			lastMemberReplyAt: existingNote?.lastMemberReplyAt ?? '',
+			partnerStayMs: existingNote?.partnerStayMs ?? 0,
+			timelineCheckedAt: existingNote?.timelineCheckedAt ?? '',
+			// Filled in by the caller from the pull-request index once every repository has been
+			// scanned; an empty pullLinksCheckedAt keeps the ledger from claiming 否.
+			relatedPulls: existingNote?.relatedPulls ?? [],
+			pullLinksCheckedAt: existingNote?.pullLinksCheckedAt ?? '',
+			labels: extractLabelNames(issue.labels),
 			issueTypeRaw: issue.issue_type ?? '',
 			requestKind,
 			requestKindMatchedBy,
 			referencesFull: this.resolveReferencesFull(issue, repoName),
 		};
+	}
+
+	/**
+	 * GitCode carries no severity field, so it is parsed from the Issue body. A host that returns
+	 * no body at all keeps whatever the previous scan recorded instead of blanking the cell.
+	 */
+	private resolveSeverity(issue: Issue, existingNote: NormalizedIssueNote | undefined) {
+		const body = issue.body ?? issue.description;
+		if (body === undefined) {
+			return existingNote?.severity ?? '';
+		}
+
+		return parseIssueSeverity(body);
 	}
 
 	private buildIssueKey(repoName: string, iid: number) {
@@ -891,14 +1176,6 @@ export default class SyncService {
 		}
 
 		return 0;
-	}
-
-	private normalizeLabels(labels: Issue['labels']) {
-		if (Array.isArray(labels)) {
-			return labels.map((label) => String(label));
-		}
-
-		return Object.keys(labels ?? {});
 	}
 
 	private getErrorMessage(error: unknown) {

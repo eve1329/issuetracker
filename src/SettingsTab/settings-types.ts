@@ -14,6 +14,8 @@ export interface GitlabIssuesSettings {
 	gitlabUrl: string;
 	apiBaseUrl: string;
 	gitlabToken: string;
+	/** Extra read-only tokens; read requests are spread across them, writes always use gitlabToken. */
+	gitlabReadTokens: string[];
 	uiLanguage: UiLanguage;
 	gitlabIssuesLevel: GitlabIssuesLevel;
 	orgName: string;
@@ -65,6 +67,7 @@ export interface SettingInput extends Setting {
 		| "gitlabUrl"
 		| "apiBaseUrl"
 		| "gitlabToken"
+		| "gitlabReadTokens"
 		| "templateFile"
 		| "outputDir"
 		| "orgName"

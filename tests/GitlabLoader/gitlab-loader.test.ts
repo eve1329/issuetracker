@@ -186,14 +186,19 @@ describe('GitlabLoader', () => {
 		mockLoadAllPages.mockResolvedValueOnce([
 			{created_at: '2026-06-17T09:15:00+08:00', user: {login: 'Partner_A'}},
 			{created_at: '2026-06-17T09:30:00+08:00', author: {username: 'system'}, system: true},
-			{created_at: '2026-06-17T09:45:00+08:00', user: {login: 'reviewer_b'}},
+			{created_at: '2026-06-17T09:45:00+08:00', user: {login: 'reviewer_b', name: 'Reviewer B'}},
 			{created_at: '2026-06-17T10:00:00+08:00', author: {username: 'reviewer_c'}},
 		]);
 
-		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
 			firstResponseAt: '2026-06-17T09:45:00+08:00',
 			lastResponseAt: '2026-06-17T10:00:00+08:00',
 			firstAutoReplyAt: '',
+			firstResponderUsername: 'reviewer_b',
+			firstResponderName: 'Reviewer B',
+			readableCommentCount: 3,
 		});
 		expect(mockLoadAllPages).toHaveBeenCalledWith(
 			'https://gitcode.com/api/v5/repos/CPF-KMP-CMP/docs/issues/16/comments',
@@ -211,10 +216,13 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
 		]);
 
-		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
 			firstResponseAt: '2026-06-17T09:45:00+08:00',
 			lastResponseAt: '2026-06-17T09:45:00+08:00',
 			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+			firstResponderUsername: 'reviewer_b',
 		});
 	});
 
@@ -228,7 +236,9 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
 		]);
 
-		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
 			firstResponseAt: '2026-06-17T09:45:00+08:00',
 			lastResponseAt: '2026-06-17T09:45:00+08:00',
 			firstAutoReplyAt: '2026-10-29T15:00:00+08:00',
@@ -246,7 +256,9 @@ describe('GitlabLoader', () => {
 		]);
 
 		try {
-			await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+			const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+			expect(timeline).toMatchObject({
 				firstResponseAt: '2026-06-17T09:45:00+08:00',
 				lastResponseAt: '2026-06-17T09:45:00+08:00',
 				firstAutoReplyAt: '2026-10-29T15:00:00+08:00',
@@ -263,10 +275,45 @@ describe('GitlabLoader', () => {
 			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'vin_chen'}, body: '已收到\n\n<!-- issuetracker-auto-reply:CPF-KMP-CMP/docs#16 -->'},
 		]);
 
-		await expect(gitlabLoader.loadIssueResponseTimestamps('docs', 16, 'partner_a')).resolves.toEqual({
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
 			firstResponseAt: '',
 			lastResponseAt: '',
 			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+			firstResponderUsername: '',
+			cpfFirstReplyAt: '',
+			partnerNextReplyAt: '',
+			partnerStayMs: 0,
+		});
+	});
+
+	it('derives the member/partner timeline from the same comment scan', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			{created_at: '2026-06-17T09:00:00+08:00', author: {username: 'partner_a'}, body: '补充信息'},
+			{created_at: '2026-06-17T10:00:00+08:00', author: {username: 'member_1', name: '成员一'}, body: '收到'},
+			{created_at: '2026-06-17T12:00:00+08:00', author: {username: 'partner_a'}, body: '还有问题'},
+			{created_at: '2026-06-17T13:00:00+08:00', author: {username: 'member_2'}, body: '已修复'},
+		]);
+
+		const timeline = await gitlabLoader.loadIssueTimeline(
+			'docs',
+			16,
+			'partner_a',
+			(username) => (username.startsWith('member') ? 'member' : 'partner'),
+		);
+
+		expect(timeline).toMatchObject({
+			firstResponderUsername: 'member_1',
+			firstResponderName: '成员一',
+			cpfFirstReplyAt: '2026-06-17T10:00:00+08:00',
+			partnerNextReplyAt: '2026-06-17T12:00:00+08:00',
+			lastPartnerReplyAt: '2026-06-17T12:00:00+08:00',
+			// Only the member→partner round trip counts; the partner comment before any member
+			// reply is not a stay.
+			partnerStayMs: 2 * 60 * 60 * 1000,
 		});
 	});
 
@@ -477,5 +524,79 @@ describe('GitlabLoader', () => {
 		// wins so the same Issues are never synced — and counted — twice. Numeric and string ids
 		// must dedup identically.
 		expect(repoNames).toEqual(['akinterop', 'repo-a']);
+	});
+
+	it('lists pull requests from the repository pulls endpoint', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			{
+				number: 615,
+				html_url: 'https://gitcode.com/CPF-KMP-CMP/kotlin/merge_requests/615',
+				title: 'fix: update common-rt',
+				body: '关联 #510',
+				updated_at: '2026-12-11T10:00:00+08:00',
+			},
+			{
+				iid: 12,
+				web_url: 'https://gitcode.com/CPF-KMP-CMP/kotlin/merge_requests/12',
+				title: 'docs: 更新说明',
+				body: '',
+				updated_at: '2026-12-01T10:00:00+08:00',
+			},
+			{title: 'no number at all'},
+		] as any);
+
+		const pulls = await gitlabLoader.loadRepoPulls('kotlin');
+
+		expect(pulls).toEqual([
+			{
+				number: 615,
+				htmlUrl: 'https://gitcode.com/CPF-KMP-CMP/kotlin/merge_requests/615',
+				title: 'fix: update common-rt',
+				body: '关联 #510',
+				updatedAt: '2026-12-11T10:00:00+08:00',
+			},
+			{
+				number: 12,
+				htmlUrl: 'https://gitcode.com/CPF-KMP-CMP/kotlin/merge_requests/12',
+				title: 'docs: 更新说明',
+				body: '',
+				updatedAt: '2026-12-01T10:00:00+08:00',
+			},
+		]);
+		expect(mockLoadAllPages).toHaveBeenCalledWith(
+			'https://gitcode.com/api/v5/repos/CPF-KMP-CMP/kotlin/pulls?state=all',
+			mockSettings.gitlabToken,
+		);
+	});
+
+	it('resolves the Issues a pull request is linked to', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockLoadAllPages.mockResolvedValueOnce([
+			{number: '510', html_url: 'https://gitcode.com/CPF-KMP-CMP/kotlin/issues/510'},
+			{number: '499', html_url: 'https://gitcode.com/CPF-KMP-CMP/kotlin/issues/499'},
+			{number: '510', html_url: 'https://gitcode.com/CPF-KMP-CMP/kotlin/issues/510'},
+			{number: '1', html_url: 'https://gitcode.com/CPF-KMP-CMP/kotlin/pull/1'},
+		] as any);
+
+		const issueKeys = await gitlabLoader.loadPullLinkedIssueKeys('kotlin', 615);
+
+		expect(issueKeys).toEqual(['kotlin#510', 'kotlin#499']);
+		expect(mockLoadAllPages).toHaveBeenCalledWith(
+			'https://gitcode.com/api/v5/repos/CPF-KMP-CMP/kotlin/pulls/615/issues',
+			mockSettings.gitlabToken,
+		);
+	});
+
+	it('skips pull-request linkage on GitLab v4, which has no pulls endpoint', async () => {
+		mockSettings.gitlabUrl = 'https://gitlab.example.com';
+		mockSettings.apiBaseUrl = 'https://gitlab.example.com/api/v4';
+
+		expect(gitlabLoader.getRepoPullsUrl('repo-a')).toBe('');
+		await expect(gitlabLoader.loadRepoPulls('repo-a')).resolves.toEqual([]);
+		await expect(gitlabLoader.loadPullLinkedIssueKeys('repo-a', 1)).resolves.toEqual([]);
+		expect(mockLoadAllPages).not.toHaveBeenCalled();
 	});
 });

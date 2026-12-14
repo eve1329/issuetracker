@@ -92,6 +92,7 @@ export const DEFAULT_SETTINGS: GitlabIssuesSettings = {
 	gitlabUrl: 'https://gitcode.com',
 	apiBaseUrl: 'https://gitcode.com/api/v5',
 	gitlabToken: '',
+	gitlabReadTokens: [],
 	uiLanguage: 'en',
 	gitlabIssuesLevel: 'personal',
 	orgName: 'CPF-KMP-CMP',
@@ -193,6 +194,7 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 	const partnerMemberDirectory = normalizeInternalMemberDirectory(rawData.partnerMemberDirectory);
 	const issueLedgerStartMonth = normalizeIssueLedgerStartMonth(rawData.issueLedgerStartMonth);
 	const issueOverdueDays = normalizeIssueOverdueDays(rawData.issueOverdueDays);
+	const gitlabReadTokens = normalizeReadTokens(rawData.gitlabReadTokens, mergedSettings.gitlabToken);
 	const localNewIssueNotifications = typeof rawData.localNewIssueNotifications === 'boolean'
 		? rawData.localNewIssueNotifications
 		: typeof legacyLocalNewExternalIssueNotifications === 'boolean'
@@ -227,6 +229,7 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 		...mergedSettings,
 		internalMemberDirectory,
 		partnerMemberDirectory,
+		gitlabReadTokens,
 		issueLedgerStartMonth,
 		issueOverdueDays,
 		classificationRules,
@@ -243,6 +246,33 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 function normalizeIssueLedgerStartMonth(value: unknown) {
 	const startMonth = typeof value === 'string' ? value.trim() : '';
 	return /^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth) ? startMonth : '';
+}
+
+/**
+ * Extra read-only tokens. Accepts an array or a comma/newline separated string, trims
+ * entries, drops empties and duplicates, and removes any copy of the primary token so the
+ * same account is never counted twice in the pacing pool.
+ */
+function normalizeReadTokens(value: unknown, primaryToken: unknown): string[] {
+	const rawValues: unknown[] = Array.isArray(value)
+		? value
+		: typeof value === 'string'
+			? value.split(/[\n,]/)
+			: [];
+	const primary = typeof primaryToken === 'string' ? primaryToken.trim() : '';
+	const tokens: string[] = [];
+	for (const rawValue of rawValues) {
+		if (typeof rawValue !== 'string') {
+			continue;
+		}
+		const token = rawValue.trim();
+		if (token.length === 0 || (primary.length > 0 && token === primary) || tokens.includes(token)) {
+			continue;
+		}
+		tokens.push(token);
+	}
+
+	return tokens;
 }
 
 function normalizeInternalMemberDirectory(directory: unknown): Record<string, string> {
@@ -291,6 +321,14 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: 'Create a personal access token for the configured host and enter it here.',
 				placeholder: 'Token',
 				value: "gitlabToken"
+			},
+			{
+				title: 'Additional Read-only Tokens',
+				description: 'One token per line. Read requests are spread across these tokens, each paced against its own rate-limit budget; comments are always posted with the personal access token above.',
+				placeholder: 'token-a\ntoken-b',
+				value: 'gitlabReadTokens',
+				modifier: 'stringArray',
+				inputType: 'textarea'
 			},
 			{
 				title: 'Legacy Template File',
@@ -501,6 +539,14 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: '在当前主机上创建 personal access token，并填写到这里。',
 				placeholder: 'Token',
 				value: "gitlabToken"
+			},
+			{
+				title: '额外只读令牌（每行一个）',
+				description: '读请求与发评论都会在这些令牌之间轮流发出，每个令牌各自按自己的限流配额排队；「已收到」可能由其中任一账号发出（识别按内容，不看账号）。',
+				placeholder: 'token-a\ntoken-b',
+				value: 'gitlabReadTokens',
+				modifier: 'stringArray',
+				inputType: 'textarea'
 			},
 			{
 				title: '兼容模式模板文件',

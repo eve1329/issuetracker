@@ -15,6 +15,7 @@ describe('DEFAULT_SETTINGS', () => {
 		const expectedDefaults: Omit<GitlabIssuesSettings, 'gitlabApiUrl'> = {
 			gitlabUrl: 'https://gitcode.com',
 			gitlabToken: '',
+			gitlabReadTokens: [],
 			uiLanguage: 'en',
 			gitlabIssuesLevel: 'personal',
 			apiBaseUrl: 'https://gitcode.com/api/v5',
@@ -234,6 +235,23 @@ describe('settings', () => {
 		expect(normalizeSettings({}).partnerMemberDirectory).toEqual({});
 	});
 
+	it('normalizes extra read-only tokens and drops copies of the primary token', () => {
+		expect(normalizeSettings({gitlabToken: 'token-primary'}).gitlabReadTokens).toEqual([]);
+		expect(normalizeSettings({gitlabToken: ' token-primary '}).gitlabReadTokens).toEqual([]);
+
+		expect(normalizeSettings({
+			gitlabToken: 'token-primary',
+			gitlabReadTokens: [' token-a ', 'token-primary', '', 'token-a', 42 as any],
+		}).gitlabReadTokens).toEqual(['token-a']);
+
+		expect(normalizeSettings({
+			gitlabToken: 'token-primary',
+			gitlabReadTokens: 'token-a, token-b\ntoken-primary\n\ntoken-b' as any,
+		}).gitlabReadTokens).toEqual(['token-a', 'token-b']);
+
+		expect(normalizeSettings({gitlabReadTokens: {token: 'ignored'} as any}).gitlabReadTokens).toEqual([]);
+	});
+
 	it('accepts a positive overdue threshold and falls back to 14 days', () => {
 		expect(normalizeSettings({issueOverdueDays: 7}).issueOverdueDays).toBe(7);
 		expect(normalizeSettings({issueOverdueDays: 0}).issueOverdueDays).toBe(14);
@@ -343,6 +361,14 @@ describe('settings', () => {
 				description: 'Create a personal access token for the configured host and enter it here.',
 				placeholder: 'Token',
 				value: 'gitlabToken',
+			},
+			{
+				title: 'Additional Read-only Tokens',
+				description: 'One token per line. Read requests are spread across these tokens, each paced against its own rate-limit budget; comments are always posted with the personal access token above.',
+				placeholder: 'token-a\ntoken-b',
+				value: 'gitlabReadTokens',
+				modifier: 'stringArray',
+				inputType: 'textarea',
 			},
 			{
 				title: 'Legacy Template File',
@@ -478,6 +504,17 @@ describe('settings', () => {
 			placeholder: '{\n  "alice": "Alice"\n}',
 			value: 'internalMemberDirectory',
 			modifier: 'json',
+			inputType: 'textarea',
+		});
+	});
+
+	it('exposes the extra read-only token pool in Chinese settings', () => {
+		expect(getSettingsUi('zh-CN').settingInputs).toContainEqual({
+			title: '额外只读令牌（每行一个）',
+			description: '读请求与发评论都会在这些令牌之间轮流发出，每个令牌各自按自己的限流配额排队；「已收到」可能由其中任一账号发出（识别按内容，不看账号）。',
+			placeholder: 'token-a\ntoken-b',
+			value: 'gitlabReadTokens',
+			modifier: 'stringArray',
 			inputType: 'textarea',
 		});
 	});

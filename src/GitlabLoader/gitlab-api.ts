@@ -17,7 +17,10 @@ export interface GitlabApiRateLimitConfig {
 const DEFAULT_RATE_LIMIT_CONFIG: GitlabApiRateLimitConfig = {
 	// GitCode allows 50 requests per user per minute; stay below it with margin so the
 	// first-response comment backfill cannot burst into a 429 cascade that fails wholesale.
-	requestsPerMinute: 40,
+	// Raised 40 → 45 on user request 2026-12-14 (+12.5%): the limiter paces evenly (one slot every
+	// 1.33s) and the 5/min headroom is deliberately left for anything else sharing the token
+	// (manual probes, other tools) so a sync still cannot be the thing that tips the account over.
+	requestsPerMinute: 45,
 	maxRetries: 4,
 	baseRetryDelayMs: 10_000,
 	// Pacing leaves idle gaps between requests; through a local proxy those idle keep-alive
@@ -41,7 +44,15 @@ const MAX_SLOT_WAIT_MS = 30_000;
 
 export default class GitlabApi {
 	private static rateLimitConfig: GitlabApiRateLimitConfig = {...DEFAULT_RATE_LIMIT_CONFIG};
-	private static nextRequestSlotAt = 0;
+	// Pacing is bucketed per token: the host meters the limit per user account, so every
+	// pooled read token keeps its own next slot instead of sharing one global chain.
+	private static nextRequestSlotByToken = new Map<string, number>();
+	// Deliberate cool-downs requested by a 429, kept apart from pacing so the runaway-pacing
+	// reset below cannot hand a rate-limited token straight back.
+	private static deferredUntilByToken = new Map<string, number>();
+	// Read-only token pool; the first entry is the primary token. Empty means single-token
+	// behavior identical to before pooling existed. Writes never draw from this pool.
+	private static readTokenPool: string[] = [];
 
 	static configureRateLimit(config: Partial<GitlabApiRateLimitConfig>): void {
 		GitlabApi.rateLimitConfig = {...GitlabApi.rateLimitConfig, ...config};
@@ -49,27 +60,86 @@ export default class GitlabApi {
 
 	static restoreRateLimitDefaults(): void {
 		GitlabApi.rateLimitConfig = {...DEFAULT_RATE_LIMIT_CONFIG};
-		GitlabApi.nextRequestSlotAt = 0;
+		GitlabApi.nextRequestSlotByToken.clear();
+		GitlabApi.deferredUntilByToken.clear();
+		GitlabApi.readTokenPool = [];
 	}
 
-	private static async acquireRateLimitSlot(): Promise<void> {
+	/**
+	 * Sets the tokens read requests may be spread across. The first entry is treated as the
+	 * primary token; an empty list falls back to the token passed to each call. Write requests
+	 * (e.g. the "已收到" comment) always use the token they are given, never this pool.
+	 *
+	 * Comma/whitespace separated entries are split apart too, so a settings field saved as one
+	 * comma-joined line still yields one token per pacing bucket.
+	 */
+	static setReadTokenPool(tokens: string[]): void {
+		const normalized: string[] = [];
+		for (const token of tokens ?? []) {
+			for (const part of String(token ?? '').split(/[\s,]+/)) {
+				const trimmed = part.trim();
+				if (trimmed.length > 0) {
+					normalized.push(trimmed);
+				}
+			}
+		}
+		GitlabApi.readTokenPool = Array.from(new Set(normalized));
+	}
+
+	/** Read candidates: the pool when configured, otherwise the caller's own token. */
+	private static resolveReadTokens(gitlabToken: string): string[] {
+		if (GitlabApi.readTokenPool.length > 0) {
+			return [...GitlabApi.readTokenPool];
+		}
+
+		return [gitlabToken];
+	}
+
+	/**
+	 * Reserves the earliest free slot across the candidate tokens and returns the token that
+	 * owns it, so requests queue per token instead of one global chain.
+	 */
+	private static async acquireRateLimitSlot(candidateTokens: string[]): Promise<string> {
 		const {requestsPerMinute, sleep, now} = GitlabApi.rateLimitConfig;
+		const tokens = candidateTokens.length > 0 ? candidateTokens : [''];
 		if (requestsPerMinute <= 0) {
-			return;
+			return tokens[0];
 		}
 
 		const minIntervalMs = 60_000 / requestsPerMinute;
 		const nowMs = now();
-		let slotAt = Math.max(nowMs, GitlabApi.nextRequestSlotAt);
-		if (slotAt - nowMs > MAX_SLOT_WAIT_MS) {
-			// Pacing chain ran away (bounded concurrency should never queue this deep);
-			// reset it rather than freezing the sync for tens of minutes.
-			slotAt = nowMs;
+		let chosenToken = tokens[0];
+		let chosenSlotAt = Number.POSITIVE_INFINITY;
+		for (const token of tokens) {
+			let slotAt = Math.max(nowMs, GitlabApi.nextRequestSlotByToken.get(token) ?? 0);
+			const deferredUntil = GitlabApi.deferredUntilByToken.get(token) ?? 0;
+			if (slotAt - nowMs > MAX_SLOT_WAIT_MS && slotAt > deferredUntil) {
+				// Pacing chain ran away (bounded concurrency should never queue this deep);
+				// reset it rather than freezing the sync for tens of minutes.
+				slotAt = nowMs;
+			}
+			if (slotAt < chosenSlotAt) {
+				chosenSlotAt = slotAt;
+				chosenToken = token;
+			}
 		}
-		GitlabApi.nextRequestSlotAt = slotAt + minIntervalMs;
-		if (slotAt > nowMs) {
-			await sleep(slotAt - nowMs);
+		GitlabApi.nextRequestSlotByToken.set(chosenToken, chosenSlotAt + minIntervalMs);
+		if (chosenSlotAt > nowMs) {
+			await sleep(chosenSlotAt - nowMs);
 		}
+
+		return chosenToken;
+	}
+
+	/** Delays only the token that answered 429, so the other pooled tokens keep their budget. */
+	private static deferTokenSlot(token: string, delayMs: number): void {
+		const nowMs = GitlabApi.rateLimitConfig.now();
+		const deferredUntil = nowMs + delayMs;
+		GitlabApi.deferredUntilByToken.set(token, deferredUntil);
+		GitlabApi.nextRequestSlotByToken.set(
+			token,
+			Math.max(deferredUntil, GitlabApi.nextRequestSlotByToken.get(token) ?? 0),
+		);
 	}
 
 	private static requestWithTimeout(params: RequestUrlParam): Promise<RequestUrlResponse> {
@@ -107,11 +177,16 @@ export default class GitlabApi {
 		return Math.min(GitlabApi.rateLimitConfig.baseRetryDelayMs * 2 ** attempt, MAX_RETRY_DELAY_MS);
 	}
 
-	private static async performRequest(params: RequestUrlParam, retryOnServerError: boolean): Promise<RequestUrlResponse> {
+	private static async performRequest(
+		buildParams: (gitlabToken: string) => RequestUrlParam,
+		candidateTokens: string[],
+		retryOnServerError: boolean,
+	): Promise<RequestUrlResponse> {
 		const {maxRetries, sleep} = GitlabApi.rateLimitConfig;
 		let attempt = 0;
 		for (;;) {
-			await GitlabApi.acquireRateLimitSlot();
+			const gitlabToken = await GitlabApi.acquireRateLimitSlot(candidateTokens);
+			const params = buildParams(gitlabToken);
 			let response: RequestUrlResponse;
 			try {
 				response = await GitlabApi.requestWithTimeout(params);
@@ -131,7 +206,13 @@ export default class GitlabApi {
 				return response;
 			}
 
-			await sleep(GitlabApi.resolveRetryDelayMs(response, attempt));
+			const retryDelayMs = GitlabApi.resolveRetryDelayMs(response, attempt);
+			if (rateLimited) {
+				// A 429 is charged to the account behind this token; defer just that token's
+				// slot so the retry (and the rest of the sync) can use the other ones.
+				GitlabApi.deferTokenSlot(gitlabToken, retryDelayMs);
+			}
+			await sleep(retryDelayMs);
 			attempt += 1;
 		}
 	}
@@ -181,12 +262,20 @@ export default class GitlabApi {
 	}
 
 	static load<T>(url: string, gitlabToken: string): Promise<T> {
-		const requestUrlString = GitlabApi.appendTokenQueryIfNeeded(url, gitlabToken);
-		const headers = GitlabApi.buildHeaders(requestUrlString, gitlabToken);
+		const candidateTokens = GitlabApi.resolveReadTokens(gitlabToken);
 
-		const params: RequestUrlParam = { url: requestUrlString, headers: headers, throw: false };
-
-		return GitlabApi.performRequest(params, true)
+		return GitlabApi.performRequest(
+			(token) => {
+				const requestUrlString = GitlabApi.appendTokenQueryIfNeeded(url, token);
+				return {
+					url: requestUrlString,
+					headers: GitlabApi.buildHeaders(requestUrlString, token),
+					throw: false,
+				};
+			},
+			candidateTokens,
+			true,
+		)
 			.then((response: RequestUrlResponse) => {
 				if (response.status !== 200) {
 					throw new Error(GitlabApi.extractErrorMessage(response.text));
@@ -197,22 +286,32 @@ export default class GitlabApi {
 	}
 
 	static create<T>(url: string, gitlabToken: string, body: unknown): Promise<T> {
-		const requestUrlString = GitlabApi.appendTokenQueryIfNeeded(url, gitlabToken);
-		const requestBody = GitlabApi.buildCreateBody(requestUrlString, body);
-		const headers = {
-			...GitlabApi.buildHeaders(requestUrlString, gitlabToken),
-			'Content-Type': requestBody.contentType,
-		};
-		const params: RequestUrlParam = {
-			url: requestUrlString,
-			method: 'POST',
-			contentType: requestBody.contentType,
-			headers,
-			body: requestBody.body,
-			throw: false,
-		};
+		// 用户 2026-12-14：「回复也可以一起，没必要分这些」——写请求同样在池里轮流。
+		// ack 的识别是按内容（marker / 模板文本）做的，不看账号，所以换账号发不影响台账口径；
+		// 唯一可见的变化是「已收到」可能由池里任一账号发出。
+		const candidateTokens = GitlabApi.resolveReadTokens(gitlabToken);
 
-		return GitlabApi.performRequest(params, false)
+		return GitlabApi.performRequest(
+			(token) => {
+				const requestUrlString = GitlabApi.appendTokenQueryIfNeeded(url, token);
+				const requestBody = GitlabApi.buildCreateBody(requestUrlString, body);
+				const headers = {
+					...GitlabApi.buildHeaders(requestUrlString, token),
+					'Content-Type': requestBody.contentType,
+				};
+
+				return {
+					url: requestUrlString,
+					method: 'POST',
+					contentType: requestBody.contentType,
+					headers,
+					body: requestBody.body,
+					throw: false,
+				};
+			},
+			candidateTokens,
+			false,
+		)
 			.then((response: RequestUrlResponse) => {
 				if (response.status < 200 || response.status >= 300) {
 					throw new Error(GitlabApi.extractErrorMessage(response.text));

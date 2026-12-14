@@ -192,16 +192,40 @@ export default class GitlabIssuesPlugin extends Plugin {
 	private fetchFromGitlab() {
 		return this.syncFlight.run(async () => {
 			const progressNotice = new SyncProgressNotice();
+			let lastProgress: SyncProgress | null = null;
 			try {
-				const result = await new SyncService(this.app, this.settings, (progress) => progressNotice.update(progress)).run();
+				const result = await new SyncService(this.app, this.settings, (progress) => {
+					lastProgress = progress;
+					progressNotice.update(progress);
+				}).run();
 				progressNotice.finish();
 				await this.notifyNewIssues(result);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				logger(message);
 				progressNotice.fail(message);
+				await this.recordSyncFailure(error, lastProgress);
 			}
 		});
+	}
+
+	/**
+	 * A failed sync only shows a 5-second notice, which is gone long before anyone can read it —
+	 * and a first-time backfill can run for an hour before it fails. Appending the failure (with
+	 * the phase it died in and the stack) to meta/sync-error.log keeps the next diagnosis from
+	 * starting from "it just stopped".
+	 */
+	private async recordSyncFailure(error: unknown, lastProgress: SyncProgress | null) {
+		const detail = error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error);
+		const phase = lastProgress ? `${lastProgress.phase} ${lastProgress.percent}% ${lastProgress.message}` : 'unknown';
+		try {
+			const path = `${this.settings.metaFolder}/sync-error.log`;
+			const adapter = this.app.vault.adapter;
+			const existing = await adapter.exists(path) ? await adapter.read(path) : '';
+			await adapter.write(path, `${existing}${new Date().toISOString()} [${phase}]\n${detail}\n\n`);
+		} catch (writeError) {
+			logger(`Could not record the sync failure: ${writeError instanceof Error ? writeError.message : String(writeError)}`);
+		}
 	}
 
 	private async notifyNewIssues(result: Awaited<ReturnType<SyncService['run']>>) {

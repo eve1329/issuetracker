@@ -3,11 +3,14 @@ import * as FilesystemModule from "../../src/filesystem";
 import * as GitlabLoaderModule from "../../src/GitlabLoader/gitlab-loader";
 import * as MemberLoaderModule from "../../src/Members/member-loader";
 import SyncService from "../../src/Sync/sync-service";
+import GitlabApi from "../../src/GitlabLoader/gitlab-api";
 import {Issue} from "../../src/GitlabLoader/issue-types";
 import {GitlabIssuesSettings} from "../../src/SettingsTab/settings-types";
 import {normalizeSettings} from "../../src/SettingsTab/settings";
 import {InternalMemberIndex} from "../../src/Members/member-types";
 import {NormalizedIssueNote} from "../../src/Issues/issue-note";
+import {IssueTimeline} from "../../src/Issues/issue-timeline";
+import {PullRequestSummary} from "../../src/Issues/pull-links";
 
 const mockEnsureFolders = jest.fn();
 const mockWriteJson = jest.fn();
@@ -20,7 +23,9 @@ const mockReadIssueNotes = jest.fn();
 const mockPurgeIssueNotes = jest.fn();
 const mockListMarkdownFileBasenames = jest.fn();
 const mockLoadRepoIssues = jest.fn();
-const mockLoadIssueResponseTimestamps = jest.fn();
+const mockLoadIssueTimeline = jest.fn();
+const mockLoadRepoPulls = jest.fn();
+const mockLoadPullLinkedIssueKeys = jest.fn();
 const mockLoadInternalMemberIndex = jest.fn();
 const mockResolveRepoNames = jest.fn();
 
@@ -39,7 +44,9 @@ jest.spyOn(FilesystemModule, "default").mockImplementation(() => ({
 
 jest.spyOn(GitlabLoaderModule, "default").mockImplementation(() => ({
 	loadRepoIssues: mockLoadRepoIssues,
-	loadIssueResponseTimestamps: mockLoadIssueResponseTimestamps,
+	loadIssueTimeline: mockLoadIssueTimeline,
+	loadRepoPulls: mockLoadRepoPulls,
+	loadPullLinkedIssueKeys: mockLoadPullLinkedIssueKeys,
 	resolveRepoNames: mockResolveRepoNames,
 }) as any);
 
@@ -98,6 +105,42 @@ function makeInternalMemberLoadResult(overrides: Partial<{index: InternalMemberI
 		warningMessages: [],
 		...overrides,
 	};
+}
+
+// Every timeline field is present so a scan can never write `undefined` into a note; the
+// default models an empty scan (no readable comment), which the sync must treat as "no
+// evidence" and never let erase recorded history.
+function makeIssueTimeline(overrides: Partial<IssueTimeline> = {}): IssueTimeline {
+	return {
+		firstResponseAt: '',
+		lastResponseAt: '',
+		firstAutoReplyAt: '',
+		firstResponderUsername: '',
+		firstResponderName: '',
+		cpfFirstReplyAt: '',
+		partnerNextReplyAt: '',
+		lastPartnerReplyAt: '',
+		lastMemberReplyAt: '',
+		partnerStayMs: 0,
+		readableCommentCount: 0,
+		...overrides,
+	};
+}
+
+function makePullRequest(overrides: Partial<PullRequestSummary> = {}): PullRequestSummary {
+	return {
+		number: 615,
+		htmlUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/pull/615',
+		title: 'feat: 支持侧边栏容器',
+		body: '',
+		updatedAt: '2026-06-17T09:00:00+08:00',
+		...overrides,
+	};
+}
+
+/** writeJson calls for one path, in call order. */
+function writeJsonCallsFor(path: string): unknown[][] {
+	return mockWriteJson.mock.calls.filter(([callPath]) => callPath === path);
 }
 
 function makeIssue(partial: Partial<Issue> = {}): Issue {
@@ -216,6 +259,20 @@ function makePersistedIssueNote(overrides: Partial<NormalizedIssueNote> = {}): N
 		lastResponseCheckedAt: '',
 		firstAutoReplyAt: '',
 		autoReplyCheckedAt: '',
+		closedAt: '',
+		commentCount: 0,
+		severity: '',
+		firstResponderUsername: '',
+		firstResponderName: '',
+		cpfFirstReplyAt: '',
+		partnerNextReplyAt: '',
+		lastPartnerReplyAt: '',
+		partnerStayMs: 0,
+		// A note that was fully scanned a while after the Issue's last activity: without this
+		// default every fixture would look like it predates the timeline columns and be scanned.
+		timelineCheckedAt: '2026-06-17T11:00:00.000Z',
+		relatedPulls: [],
+		pullLinksCheckedAt: '2026-06-17T11:00:00.000Z',
 		labels: [],
 		issueTypeRaw: 'issue',
 		requestKind: 'bug',
@@ -241,7 +298,9 @@ describe('SyncService', () => {
 		mockPurgeIssueNotes.mockReset();
 		mockListMarkdownFileBasenames.mockReset();
 		mockLoadRepoIssues.mockReset();
-		mockLoadIssueResponseTimestamps.mockReset();
+		mockLoadIssueTimeline.mockReset();
+		mockLoadRepoPulls.mockReset();
+		mockLoadPullLinkedIssueKeys.mockReset();
 		mockLoadInternalMemberIndex.mockReset();
 		mockResolveRepoNames.mockReset();
 		mockEnsureFolders.mockResolvedValue(undefined);
@@ -254,7 +313,11 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([]);
 		mockPurgeIssueNotes.mockResolvedValue(undefined);
 		mockListMarkdownFileBasenames.mockResolvedValue([]);
-		mockLoadIssueResponseTimestamps.mockResolvedValue({firstResponseAt: '', lastResponseAt: '', firstAutoReplyAt: ''});
+		mockLoadIssueTimeline.mockResolvedValue(makeIssueTimeline());
+		// Defaults keep the pull-request index cheap and inert: no pull requests to link, so no
+		// per-pull-request verification request is made unless a test asks for one.
+		mockLoadRepoPulls.mockResolvedValue([]);
+		mockLoadPullLinkedIssueKeys.mockResolvedValue([]);
 		mockLoadInternalMemberIndex.mockResolvedValue(makeInternalMemberLoadResult());
 		mockResolveRepoNames.mockImplementation(async () => ['repo-a']);
 	});
@@ -262,6 +325,21 @@ describe('SyncService', () => {
 	afterEach(() => {
 		jest.useRealTimers();
 		jest.clearAllMocks();
+	});
+
+	it('registers the configured read token pool before any member or issue fetch', async () => {
+		const setReadTokenPool = jest.spyOn(GitlabApi, 'setReadTokenPool');
+		const settings = makeSettings({repoList: ['repo-a'], gitlabReadTokens: ['token-a', 'token-b']});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+
+		try {
+			await new SyncService(mockApp, settings).run();
+
+			// Primary token first, then the extra read-only ones; comments keep using the primary.
+			expect(setReadTokenPool).toHaveBeenCalledWith(['test-token', 'token-a', 'token-b']);
+		} finally {
+			setReadTokenPool.mockRestore();
+		}
 	});
 
 	it('writes meta artifacts, normalized issue notes, daily report, and daily brief for repo sync', async () => {
@@ -301,7 +379,7 @@ describe('SyncService', () => {
 				requestKindMatchedBy: 'title-prefix',
 				referencesFull: 'CPF-KMP-CMP/repo-a#78',
 			}),
-		]);
+		], expect.any(Function));
 		expect(mockUpsertTextFile).toHaveBeenNthCalledWith(
 			1,
 			'GitCode Issues/reports/daily/2026-06-17.md',
@@ -354,6 +432,31 @@ describe('SyncService', () => {
 			newIssues: [],
 			pendingFeishuIssues: [],
 		});
+	});
+
+	it('reports comment-scan progress as candidates complete', async () => {
+		const settings = makeSettings({repoList: ['repo-a'], generateDailyReports: false});
+		const onProgress = jest.fn();
+		mockLoadRepoIssues.mockResolvedValueOnce([
+			makeIssue({id: 1, iid: 1, web_url: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/1', references: {short: '#1', relative: '#1', full: 'CPF-KMP-CMP/repo-a#1'}}),
+			makeIssue({id: 2, iid: 2, web_url: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/2', references: {short: '#2', relative: '#2', full: 'CPF-KMP-CMP/repo-a#2'}}),
+			makeIssue({id: 3, iid: 3, web_url: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/3', references: {short: '#3', relative: '#3', full: 'CPF-KMP-CMP/repo-a#3'}}),
+		]);
+		mockReadIssueNotes.mockResolvedValue([]);
+
+		await new SyncService(mockApp, settings, onProgress).run();
+
+		// The scan is the longest phase of a first sync, so the counter has to move while it runs;
+		// a single report made a healthy backfill look like a hang.
+		const scanMessages = onProgress.mock.calls
+			.map(([progress]) => progress.message)
+			.filter((message): message is string => typeof message === 'string' && message.startsWith('正在补充回复时间'));
+		expect(scanMessages).toEqual([
+			'正在补充回复时间（0/3 条）',
+			'正在补充回复时间（1/3 条）',
+			'正在补充回复时间（2/3 条）',
+			'正在补充回复时间（3/3 条）',
+		]);
 	});
 
 	it('establishes a silent baseline, then returns newly discovered internal and external Issues', async () => {
@@ -548,7 +651,7 @@ describe('SyncService', () => {
 		});
 		mockLoadRepoIssues.mockResolvedValueOnce([internalIssue]);
 		// Simulate a GitCode 429 while backfilling the first-response comments.
-		mockLoadIssueResponseTimestamps.mockRejectedValue(
+		mockLoadIssueTimeline.mockRejectedValue(
 			new Error('429 The number of times the user invokes this API is too large.'),
 		);
 
@@ -647,14 +750,15 @@ describe('SyncService', () => {
 				references: {short: '#79', relative: '#79', full: 'CPF-KMP-CMP/repo-a#79'},
 			}),
 		]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				iid: 78,
@@ -662,7 +766,7 @@ describe('SyncService', () => {
 				firstResponseCheckedAt: '2026-06-17T12:00:00.000Z',
 			}),
 			expect.objectContaining({iid: 79}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('skips the comment re-check for an unanswered open Issue with no activity since a recent check', async () => {
@@ -679,7 +783,7 @@ describe('SyncService', () => {
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
+		expect(mockLoadIssueTimeline).not.toHaveBeenCalled();
 	});
 
 	it('re-checks an unanswered open Issue when it has new activity since the last check', async () => {
@@ -692,11 +796,11 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		// updated_at 19:30+08:00 == 11:30Z, newer than the 11:00Z last check.
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({firstResponseAt: '', lastResponseAt: ''});
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({readableCommentCount: 1}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 	});
 
 	it('re-checks an unanswered open Issue when the last check is older than a day even without activity', async () => {
@@ -708,11 +812,11 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-16T10:00:00.000Z'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({firstResponseAt: '', lastResponseAt: ''});
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({readableCommentCount: 1}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 	});
 
 	it('backfills the last reply time for an open Issue that predates the overdue metric', async () => {
@@ -726,21 +830,22 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T11:20:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				firstResponseAt: '2026-06-17T10:30:00+08:00',
 				lastResponseAt: '2026-06-17T11:20:00+08:00',
 				lastResponseCheckedAt: '2026-06-17T12:00:00.000Z',
 			}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('skips the overdue re-scan for an answered open Issue with no new activity', async () => {
@@ -759,7 +864,7 @@ describe('SyncService', () => {
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
+		expect(mockLoadIssueTimeline).not.toHaveBeenCalled();
 	});
 
 	it('re-scans an answered open Issue when new activity bumps updated_at', async () => {
@@ -774,17 +879,18 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		// updated_at 19:30+08:00 == 11:30Z, newer than the 11:00Z scan.
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T19:25:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({lastResponseAt: '2026-06-17T19:25:00+08:00'}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('re-scans an open Issue when the overdue check is older than a week', async () => {
@@ -798,14 +904,15 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-09T10:00:00.000Z'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-10T10:30:00+08:00',
 			lastResponseAt: '2026-06-10T10:30:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 	});
 
 	it('backfills the robot acknowledgement time for an open Issue that predates the column', async () => {
@@ -821,23 +928,24 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
 			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
 		// One extra scan for the backfill round, and it feeds all three metrics at once.
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
 				autoReplyCheckedAt: '2026-06-17T12:00:00.000Z',
 				lastResponseAt: '2026-06-17T10:30:00+08:00',
 			}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('records a scanned Issue the bot never acknowledged without re-queueing it forever', async () => {
@@ -850,11 +958,12 @@ describe('SyncService', () => {
 		});
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '',
 			lastResponseAt: '',
 			firstAutoReplyAt: '',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
@@ -865,7 +974,7 @@ describe('SyncService', () => {
 				firstAutoReplyAt: '',
 				autoReplyCheckedAt: '2026-06-17T12:00:00.000Z',
 			}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('re-scans the robot column when new activity bumps updated_at', async () => {
@@ -882,17 +991,18 @@ describe('SyncService', () => {
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		// updated_at 19:30+08:00 == 11:30Z, newer than the 11:00Z scan: the bot just acked.
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
 			firstAutoReplyAt: '2026-06-17T19:25:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({firstAutoReplyAt: '2026-06-17T19:25:00+08:00'}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('never scans a closed Issue for the robot acknowledgement time', async () => {
@@ -909,16 +1019,18 @@ describe('SyncService', () => {
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
+		expect(mockLoadIssueTimeline).not.toHaveBeenCalled();
 	});
 
-	it('skips comment requests for a first-seen historical closed Issue', async () => {
+	it('scans the timeline of a first-seen historical closed Issue (full scope)', async () => {
 		const settings = makeSettings({generateDailyReports: false});
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).not.toHaveBeenCalled();
+		// The ledger now carries every Issue, so a closed Issue's reply columns have to be filled
+		// too — the legacy first-response gates still skip it, the timeline gate does not.
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 	});
 
 	it('checks a tracked Issue once more when it transitions from open to closed', async () => {
@@ -939,21 +1051,309 @@ describe('SyncService', () => {
 		));
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
-		mockLoadIssueResponseTimestamps.mockResolvedValueOnce({
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
 			firstResponseAt: '2026-06-17T10:30:00+08:00',
 			lastResponseAt: '2026-06-17T10:30:00+08:00',
-		});
+			readableCommentCount: 1,
+		}));
 
 		await new SyncService(mockApp, settings).run();
 
-		expect(mockLoadIssueResponseTimestamps).toHaveBeenCalledWith('repo-a', 78, 'partner_a');
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({
 				state: 'closed',
 				firstResponseAt: '2026-06-17T10:30:00+08:00',
 				firstResponseCheckedAt: '2026-06-17T12:00:00.000Z',
 			}),
+		], expect.any(Function));
+	});
+
+	it('writes the scanned comment timeline into the note', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
+			firstResponseAt: '2026-06-17T09:40:00+08:00',
+			lastResponseAt: '2026-06-17T11:10:00+08:00',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+			firstResponderUsername: 'dev_a',
+			firstResponderName: '开发甲',
+			cpfFirstReplyAt: '2026-06-17T09:40:00+08:00',
+			partnerNextReplyAt: '2026-06-17T10:15:00+08:00',
+			lastPartnerReplyAt: '2026-06-17T11:10:00+08:00',
+			lastMemberReplyAt: '2026-06-17T10:00:00+08:00',
+			partnerStayMs: 2100000,
+			readableCommentCount: 4,
+		}));
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				iid: 78,
+				firstResponseAt: '2026-06-17T09:40:00+08:00',
+				firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+				timelineCheckedAt: '2026-06-17T12:00:00.000Z',
+				firstResponderUsername: 'dev_a',
+				firstResponderName: '开发甲',
+				cpfFirstReplyAt: '2026-06-17T09:40:00+08:00',
+				partnerNextReplyAt: '2026-06-17T10:15:00+08:00',
+				lastPartnerReplyAt: '2026-06-17T11:10:00+08:00',
+				lastMemberReplyAt: '2026-06-17T10:00:00+08:00',
+				partnerStayMs: 2100000,
+			}),
+		], expect.any(Function));
+	});
+
+	it('keeps the recorded timeline columns when the scan reads no comment at all', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		const existingNote = makePersistedIssueNote({
+			state: 'opened',
+			firstResponderUsername: 'dev_a',
+			firstResponderName: '开发甲',
+			cpfFirstReplyAt: '2026-06-17T09:40:00+08:00',
+			partnerNextReplyAt: '2026-06-17T10:15:00+08:00',
+			lastPartnerReplyAt: '2026-06-17T11:10:00+08:00',
+			lastMemberReplyAt: '2026-06-17T10:00:00+08:00',
+			partnerStayMs: 2100000,
+		});
+		mockReadIssueNotes.mockResolvedValue([existingNote]);
+		// updated_at 19:30+08:00 == 11:30Z re-opens every scan gate, but the read comes back empty.
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened', updated_at: '2026-06-17T19:30:00+08:00'})]);
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({readableCommentCount: 0}));
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				// A partial or empty read must never wipe the recorded timeline...
+				firstResponderUsername: 'dev_a',
+				firstResponderName: '开发甲',
+				cpfFirstReplyAt: '2026-06-17T09:40:00+08:00',
+				partnerNextReplyAt: '2026-06-17T10:15:00+08:00',
+				lastPartnerReplyAt: '2026-06-17T11:10:00+08:00',
+				lastMemberReplyAt: '2026-06-17T10:00:00+08:00',
+				partnerStayMs: 2100000,
+				// ...while the check timestamp still advances, so the empty scan is not repeated.
+				timelineCheckedAt: '2026-06-17T12:00:00.000Z',
+			}),
+		], expect.any(Function));
+	});
+
+	it('scans the timeline of a closed Issue the ledger already tracks', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockReadJson.mockImplementation(async (path: string) => (
+			path === 'GitCode Issues/meta/issue-ledger-state.json'
+				? {
+					nextSerial: 2,
+					serialByIssueKey: {'CPF-KMP-CMP/repo-a#78': 1},
+					issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#78': 'closed'},
+				}
+				: null
+		));
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+		mockLoadIssueTimeline.mockResolvedValueOnce(makeIssueTimeline({
+			firstResponseAt: '2026-06-17T09:40:00+08:00',
+			lastResponseAt: '2026-06-17T11:10:00+08:00',
+			firstResponderUsername: 'dev_a',
+			firstResponderName: '开发甲',
+			cpfFirstReplyAt: '2026-06-17T09:40:00+08:00',
+			readableCommentCount: 2,
+		}));
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockLoadIssueTimeline).toHaveBeenCalledTimes(1);
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				state: 'closed',
+				timelineCheckedAt: '2026-06-17T12:00:00.000Z',
+				firstResponderUsername: 'dev_a',
+				cpfFirstReplyAt: '2026-06-17T09:40:00+08:00',
+			}),
+		], expect.any(Function));
+	});
+
+	it('scans the timeline of a closed Issue that was never tracked in the ledger', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockReadJson.mockImplementation(async (path: string) => (
+			path === 'GitCode Issues/meta/issue-ledger-state.json'
+				? {
+					nextSerial: 5,
+					serialByIssueKey: {'CPF-KMP-CMP/repo-a#15': 1},
+					issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#15': 'closed'},
+				}
+				: null
+		));
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
+	});
+
+	it('indexes pull requests for a stale repo cache and links them onto the note', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+		mockLoadRepoPulls.mockResolvedValueOnce([
+			makePullRequest({number: 615, title: 'feat: 支持侧边栏容器 #78'}),
+			makePullRequest({
+				number: 614,
+				title: 'chore: 无 Issue 引用',
+				htmlUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/pull/614',
+			}),
 		]);
+		mockLoadPullLinkedIssueKeys.mockResolvedValueOnce(['repo-a#78']);
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockLoadRepoPulls).toHaveBeenCalledWith('repo-a');
+		// Only the pull request that mentions an Issue is checked against the authoritative endpoint.
+		expect(mockLoadPullLinkedIssueKeys).toHaveBeenCalledWith('repo-a', 615);
+		expect(mockLoadPullLinkedIssueKeys).toHaveBeenCalledTimes(1);
+		expect(writeJsonCallsFor('GitCode Issues/meta/pull-links.json')).toEqual([
+			[
+				'GitCode Issues/meta/pull-links.json',
+				{
+					repos: {
+						'repo-a': {
+							scannedAt: '2026-06-17T12:00:00.000Z',
+							pulls: {
+								'615': {
+									updatedAt: '2026-06-17T09:00:00+08:00',
+									pullUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/pull/615',
+									issueKeys: ['repo-a#78'],
+									verified: true,
+									needsVerification: true,
+									hintIssueKeys: ['repo-a#78'],
+								},
+								'614': {
+									updatedAt: '2026-06-17T09:00:00+08:00',
+									pullUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/pull/614',
+									issueKeys: [],
+									verified: true,
+									needsVerification: false,
+									hintIssueKeys: [],
+								},
+							},
+						},
+					},
+				},
+			],
+		]);
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				iid: 78,
+				relatedPulls: ['https://gitcode.com/CPF-KMP-CMP/repo-a/pull/615'],
+				pullLinksCheckedAt: '2026-06-17T12:00:00.000Z',
+			}),
+		], expect.any(Function));
+	});
+
+	it('reuses a fresh repo pull cache without listing pull requests again', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockReadJson.mockImplementation(async (path: string) => (
+			path === 'GitCode Issues/meta/pull-links.json'
+				? {
+					repos: {
+						'repo-a': {
+							scannedAt: '2026-06-17T11:00:00.000Z',
+							pulls: {
+								'615': {
+									updatedAt: '2026-06-17T09:00:00+08:00',
+									pullUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/pull/615',
+									issueKeys: ['repo-a#78'],
+									verified: true,
+									needsVerification: true,
+									hintIssueKeys: ['repo-a#78'],
+								},
+							},
+						},
+					},
+				}
+				: null
+		));
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockLoadRepoPulls).not.toHaveBeenCalled();
+		expect(mockLoadPullLinkedIssueKeys).not.toHaveBeenCalled();
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				iid: 78,
+				relatedPulls: ['https://gitcode.com/CPF-KMP-CMP/repo-a/pull/615'],
+				pullLinksCheckedAt: '2026-06-17T11:00:00.000Z',
+			}),
+		], expect.any(Function));
+	});
+
+	it('spends the verification budget on pull requests that mention an external Issue first', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+		// The only Issue the vault knows as external is repo-a#79; every other pull request hints at
+		// an Issue that does not exist, so nothing else can be prioritised.
+		mockReadIssueNotes.mockResolvedValue([
+			makePersistedIssueNote({iid: 79, authorUsername: 'partner_a', authorName: 'Partner A', isInternalAuthor: false}),
+		]);
+		const pulls = Array.from({length: 300}, (_, index) => {
+			const number = index + 1;
+			return makePullRequest({
+				number,
+				htmlUrl: `https://gitcode.com/CPF-KMP-CMP/repo-a/pull/${number}`,
+				title: number <= 2 ? `fix: 修复 #79` : `fix: 修复 #${1000 + number}`,
+				updatedAt: `2026-06-17T09:00:00+08:00`,
+			});
+		});
+		mockLoadRepoPulls.mockResolvedValueOnce(pulls);
+		mockLoadPullLinkedIssueKeys.mockResolvedValue([]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// The budget is 240 of 300 pending pull requests; without the priority the two oldest
+		// (which mention the external Issue) would fall outside the newest-first window.
+		expect(mockLoadPullLinkedIssueKeys).toHaveBeenCalledTimes(240);
+		expect(mockLoadPullLinkedIssueKeys).toHaveBeenCalledWith('repo-a', 1);
+		expect(mockLoadPullLinkedIssueKeys).toHaveBeenCalledWith('repo-a', 2);
+	});
+
+	it('only warns when a pull link lookup fails, leaving the link unverified', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
+		mockLoadRepoPulls.mockResolvedValueOnce([
+			makePullRequest({number: 615, title: 'feat: 支持侧边栏容器 #78'}),
+		]);
+		mockLoadPullLinkedIssueKeys.mockRejectedValueOnce(new Error('429 too many requests'));
+
+		const result = await new SyncService(mockApp, settings).run();
+
+		expect(result.syncStatus).toBe('success');
+		expect(mockWriteJson).toHaveBeenCalledWith(
+			'GitCode Issues/meta/sync-state.json',
+			expect.objectContaining({
+				syncStatus: 'success',
+				repositorySyncStatus: 'success',
+				warningMessages: expect.arrayContaining([
+					expect.stringContaining('Failed to resolve linked issues for repo-a !615'),
+				]),
+			}),
+		);
+		const writtenIndex = writeJsonCallsFor('GitCode Issues/meta/pull-links.json')[0][1] as {
+			repos: Record<string, {pulls: Record<string, {verified: boolean; issueKeys: string[]}>}>;
+		};
+		expect(writtenIndex.repos['repo-a'].pulls['615']).toEqual(expect.objectContaining({
+			verified: false,
+			issueKeys: [],
+		}));
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({
+				iid: 78,
+				relatedPulls: [],
+				pullLinksCheckedAt: '2026-06-17T12:00:00.000Z',
+			}),
+		], expect.any(Function));
 	});
 
 	it('preserves response metadata and completes as degraded when a comment request fails', async () => {
@@ -974,7 +1374,7 @@ describe('SyncService', () => {
 		));
 		mockReadIssueNotes.mockResolvedValue([existingNote]);
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
-		mockLoadIssueResponseTimestamps.mockRejectedValueOnce(new Error('comments unavailable'));
+		mockLoadIssueTimeline.mockRejectedValueOnce(new Error('comments unavailable'));
 
 		const result = await new SyncService(mockApp, settings).run();
 
@@ -983,7 +1383,7 @@ describe('SyncService', () => {
 				firstResponseAt: '2026-06-17T10:30:00+08:00',
 				firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
 			}),
-		]);
+		], expect.any(Function));
 		expect(result).toEqual({
 			syncStatus: 'degraded',
 			ledgerWriteFailed: false,
@@ -1028,7 +1428,7 @@ describe('SyncService', () => {
 		expect(mockLoadRepoIssues).toHaveBeenNthCalledWith(2, 'repo-b');
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({sourceRepo: 'repo-a'}),
-		]);
+		], expect.any(Function));
 		expect(mockUpsertTextFile).toHaveBeenNthCalledWith(
 			1,
 			'GitCode Issues/reports/daily/2026-06-17.md',
@@ -1093,7 +1493,7 @@ describe('SyncService', () => {
 		expect(mockLoadRepoIssues).toHaveBeenCalledWith('repo-a');
 		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
 			expect.objectContaining({isInternalAuthor: true, internalMatchedBy: 'org'}),
-		]);
+		], expect.any(Function));
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',
 			expect.objectContaining({
@@ -1154,7 +1554,7 @@ describe('SyncService', () => {
 				isInternalAuthor: true,
 				internalMatchedBy: 'repo',
 			}),
-		]);
+		], expect.any(Function));
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',
 			expect.objectContaining({
@@ -1321,7 +1721,7 @@ describe('SyncService', () => {
 				requestKind: 'requirement',
 				requestKindMatchedBy: 'title-keyword',
 			}),
-		]);
+		], expect.any(Function));
 		expect(mockUpsertTextFile).toHaveBeenCalledWith(
 			'GitCode Issues/reports/daily-brief/2026-06-17-brief.md',
 			expect.not.stringContaining('## Unknown Classification'),
@@ -1569,6 +1969,7 @@ describe('SyncService', () => {
 				expect.objectContaining({sourceRepo: 'repo-a'}),
 				expect.objectContaining({sourceRepo: 'repo-b', isInternalAuthor: true, internalMatchedBy: 'repo'}),
 			]),
+			expect.any(Function),
 		);
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',
@@ -1732,7 +2133,7 @@ describe('SyncService', () => {
 				projectPath: 'CPF-KMP-CMP/repo-a',
 				referencesFull: 'CPF-KMP-CMP/repo-a#78',
 			}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('still writes degraded sync-state when report generation fails after issue sync', async () => {
@@ -1833,7 +2234,7 @@ describe('SyncService', () => {
 				projectPath: 'CPF-KMP-CMP/repo-a',
 				referencesFull: 'CPF-KMP-CMP/repo-a#78',
 			}),
-		]);
+		], expect.any(Function));
 	});
 
 	it('normalizes GitCode repo issues that use number html_url user and repository fields', async () => {
@@ -1892,7 +2293,7 @@ describe('SyncService', () => {
 				requestKind: 'requirement',
 				referencesFull: 'CPF-KMP-CMP/docs#76',
 			}),
-		]);
+		], expect.any(Function));
 		expect(mockUpsertTextFile).toHaveBeenNthCalledWith(
 			1,
 			'GitCode Issues/reports/daily/2026-06-17.md',
@@ -1959,7 +2360,7 @@ describe('SyncService', () => {
 				requestKind: 'requirement',
 				requestKindMatchedBy: 'title-keyword',
 			}),
-		]);
+		], expect.any(Function));
 		expect(mockUpsertTextFile).toHaveBeenNthCalledWith(
 			1,
 			'GitCode Issues/reports/daily/2026-06-17.md',
@@ -1981,6 +2382,7 @@ describe('SyncService', () => {
 			nextSerial: number;
 			serialByIssueKey: Record<string, number>;
 			issueStateByIssueKey?: Record<string, string>;
+			scope?: 'tracked' | 'full';
 		} | null = null;
 
 		mockReadJson.mockImplementation(async (path: string) => (
@@ -2001,6 +2403,7 @@ describe('SyncService', () => {
 			nextSerial: 2,
 			serialByIssueKey: {'CPF-KMP-CMP/repo-a#78': 1},
 			issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#78': 'opened'},
+			scope: 'full' as const,
 		};
 		expect(mockWriteBinary).toHaveBeenNthCalledWith(
 			1,
@@ -2022,6 +2425,59 @@ describe('SyncService', () => {
 				issueStateByIssueKey: {'CPF-KMP-CMP/repo-a#78': 'closed'},
 			}),
 		);
+	});
+
+	it('writes the legacy 18-column ledger right after the 24-column ledger', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockWriteBinary).toHaveBeenNthCalledWith(
+			1,
+			'GitCode Issues/reports/issue-ledger.xlsx',
+			expect.any(Uint8Array),
+		);
+		expect(mockWriteBinary).toHaveBeenNthCalledWith(
+			2,
+			'GitCode Issues/reports/issue-ledger-legacy.xlsx',
+			expect.any(Uint8Array),
+		);
+		const legacyText = new TextDecoder().decode(mockWriteBinary.mock.calls[1][1] as Uint8Array);
+		expect(legacyText).toContain('<sheet name="工作表1"');
+		expect(legacyText).toContain('机器人回复时间');
+		expect(legacyText).toContain('<autoFilter ref="A1:R2"/>');
+	});
+
+	it('only warns when the legacy ledger write fails, leaving sync and the 24-column ledger intact', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
+		mockWriteBinary.mockImplementation(async (path: string) => {
+			if (path === 'GitCode Issues/reports/issue-ledger-legacy.xlsx') {
+				throw new Error('legacy store unavailable');
+			}
+		});
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockWriteBinary).toHaveBeenCalledWith(
+			'GitCode Issues/reports/issue-ledger.xlsx',
+			expect.any(Uint8Array),
+		);
+		// 状态从 pre-Excel 基线推进到最终 serial state —— 旧表失败不能拦掉这一步。
+		expect(mockWriteJson).toHaveBeenCalledWith(
+			'GitCode Issues/meta/issue-ledger-state.json',
+			expect.objectContaining({nextSerial: 2}),
+		);
+		const syncStateCalls = writeJsonCallsFor('GitCode Issues/meta/sync-state.json');
+		const lastState = syncStateCalls[syncStateCalls.length - 1][1] as Record<string, unknown>;
+		expect(lastState.syncStatus).toBe('success');
+		expect(lastState.repositorySyncStatus).toBe('success');
+		expect(lastState.warningMessages).toEqual(expect.arrayContaining([
+			expect.stringContaining('Failed to write legacy issue ledger: legacy store unavailable'),
+		]));
 	});
 
 	it('writes a separate roster-gap report for title-evidence authors outside the confirmed directory', async () => {
@@ -2171,14 +2627,15 @@ describe('SyncService', () => {
 
 		await new SyncService(mockApp, settings, onProgress).run();
 
-		expect(mockWriteJson).toHaveBeenNthCalledWith(
-			2,
+		// The pre-Excel state must be durable before the workbook is attempted. Asserted by path
+		// (not by call index) because the pull-link index now writes on every sync too.
+		expect(writeJsonCallsFor('GitCode Issues/meta/issue-ledger-state.json')[0]).toEqual([
 			'GitCode Issues/meta/issue-ledger-state.json',
 			expect.objectContaining({
 				nextSerial: 2,
 				serialByIssueKey: {'CPF-KMP-CMP/repo-a#78': 1},
 			}),
-		);
+		]);
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',
 			expect.objectContaining({
@@ -2290,6 +2747,6 @@ describe('SyncService', () => {
 				requestKindMatchedBy: 'label',
 				referencesFull: 'CPF-KMP-CMP/repo-a#9',
 			}),
-		]);
+		], expect.any(Function));
 	});
 });
