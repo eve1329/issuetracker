@@ -1,0 +1,38 @@
+src/Classification/classification.ts
+  h_4736c9da8bbf07 4,26
+src/GitlabLoader/issue-types.ts
+  h_4736c9da8bbf07 43,48,52-79,112-117,130
+src/Issues/issue-labels.ts
+  h_4736c9da8bbf07 1-26
+src/Issues/issue-note.ts
+  h_4736c9da8bbf07 27-60,77,93-107,123-125,128-132
+src/Issues/issue-severity.ts
+  h_4736c9da8bbf07 1-47
+src/Issues/issue-timeline.ts
+  h_4736c9da8bbf07 1-152
+src/Issues/pull-links.ts
+  h_4736c9da8bbf07 1-247
+src/filesystem.ts
+  h_4736c9da8bbf07 86-89,92,103-104,146-149,164,167,175,279,286-310,332-353
+tests/Issues/issue-labels.test.ts
+  h_4736c9da8bbf07 1-46
+tests/Issues/issue-note.test.ts
+  h_4736c9da8bbf07 1,9,11-12,24,28-42,53,55,67,78-199
+tests/Issues/issue-severity.test.ts
+  h_4736c9da8bbf07 1-105
+tests/Issues/issue-timeline.test.ts
+  h_4736c9da8bbf07 1-328
+tests/Issues/pull-links.test.ts
+  h_4736c9da8bbf07 1-352
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "5c0ec2d605d20b9b37802247ef9d169db9d7f387",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
