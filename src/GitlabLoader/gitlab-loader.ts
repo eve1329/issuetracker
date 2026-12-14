@@ -10,14 +10,122 @@ import {buildIssueTimeline, CommentParty, IssueTimeline} from '../Issues/issue-t
 import {parseIssueKeyFromHtmlUrl, PullRequestSummary} from '../Issues/pull-links';
 import {isInternalIssueAutoReplyComment} from '../Notifications/internal-issue-auto-reply';
 
+/** `GET /user` payload: GitCode answers `login`, GitLab `username`, so both are read. */
+interface TokenAccountUser {
+	readonly login?: string;
+	readonly username?: string;
+}
+
 export default class GitlabLoader {
 
 	private fs: Filesystem;
 	private settings: GitlabIssuesSettings;
+	/**
+	 * Normalized (trim + lowercase) logins of the accounts behind the plugin's tokens. Only these
+	 * accounts' comments can be the plugin's own acknowledgement — an empty set means the set was
+	 * never resolved (or the resolution failed), and the robot check falls back to content-only.
+	 */
+	private botAccountUsernames: Set<string> = new Set<string>();
 
 	constructor(app: App, settings: GitlabIssuesSettings) {
 		this.fs = new Filesystem(app.vault, settings);
 		this.settings = settings;
+	}
+
+	/**
+	 * Injects the robot account set resolved at the start of a sync. Both conditions of the
+	 * acknowledgement check are needed: the token account is a real person's account, so a
+	 * genuine reply written by hand under it must still count as a human response.
+	 */
+	setBotAccountUsernames(usernames: Iterable<string>): void {
+		const normalized = new Set<string>();
+		for (const username of usernames ?? []) {
+			const value = normalizeAccountUsername(username);
+			if (value) {
+				normalized.add(value);
+			}
+		}
+		this.botAccountUsernames = normalized;
+	}
+
+	/**
+	 * Logins of the accounts behind `gitlabToken` + `gitlabReadTokens`, asked from `GET /user`
+	 * with each token's own `PRIVATE-TOKEN` header. Writes rotate across the whole pool too
+	 * (user decision 2026-12-14), so any pooled account may end up posting the acknowledgement.
+	 *
+	 * Throws when any token cannot name its account: the caller then keeps the set empty and the
+	 * content-only rule, because a half-known set would silently start counting a partner's
+	 * "已收到" as a machine reply (or the reverse) without saying so.
+	 */
+	async resolveBotAccountUsernames(): Promise<Set<string>> {
+		const tokens = this.getTokenPool();
+		const usernames = new Set<string>();
+		for (const [index, token] of tokens.entries()) {
+			// Positional labels only: the warnings below reach sync-state.json and the console, and
+			// no fragment of a token may ever end up there.
+			const label = `token #${index + 1}`;
+			let user: TokenAccountUser;
+			try {
+				// Pinned to this token: the pooled rotation would answer both lookups with the same
+				// account and silently leave the other pooled account out of the robot set.
+				user = await GitlabApi.loadWithToken<TokenAccountUser>(`${this.getApiBaseUrl()}/user`, token);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				throw new Error(`Failed to resolve the account of ${label}: ${message}`);
+			}
+
+			const username = normalizeAccountUsername(user?.login ?? user?.username ?? '');
+			if (!username) {
+				throw new Error(`${label} returned no account login`);
+			}
+			usernames.add(username);
+		}
+
+		return usernames;
+	}
+
+	/** Primary token first, then the extra read/write ones; blanks and duplicates dropped. */
+	private getTokenPool(): string[] {
+		const rawTokens = [this.settings.gitlabToken, ...(this.settings.gitlabReadTokens ?? [])];
+		const tokens: string[] = [];
+		for (const rawToken of rawTokens) {
+			for (const part of String(rawToken ?? '').split(/[\s,]+/)) {
+				const token = part.trim();
+				if (token && !tokens.includes(token)) {
+					tokens.push(token);
+				}
+			}
+		}
+
+		return tokens;
+	}
+
+	/**
+	 * The acknowledgement test: the account AND the content must match. A content-only match from
+	 * someone else is a real human reply (partners do paste the same wording), and a marker/template
+	 * posted by the token account by hand is still a human answer worth counting.
+	 *
+	 * With no resolved account set the content-only rule of older versions is kept, so an
+	 * unresolvable `/user` downgrades the precision of the check instead of disabling it.
+	 */
+	private isBotAcknowledgement(body: string | null | undefined, authorUsername: string): boolean {
+		if (!isInternalIssueAutoReplyComment(body, this.settings.internalIssueAutoReplyTemplate)) {
+			return false;
+		}
+
+		if (this.botAccountUsernames.size === 0) {
+			return true;
+		}
+
+		return this.botAccountUsernames.has(normalizeAccountUsername(authorUsername));
+	}
+
+	private getCommentAuthorUsername(comment: IssueComment): string {
+		return comment.author?.username
+			?? comment.author?.login
+			?? comment.user?.login
+			?? comment.user?.username
+			?? '';
 	}
 
 	private getApiBaseUrl() {
@@ -166,25 +274,23 @@ export default class GitlabLoader {
 
 		return buildIssueTimeline(
 			issueAuthorUsername,
-			comments.map((comment) => ({
-				authorUsername: comment.author?.username
-					?? comment.author?.login
-					?? comment.user?.login
-					?? comment.user?.username
-					?? '',
-				authorName: comment.author?.name ?? comment.user?.name ?? '',
-				createdAt: comment.created_at ?? '',
-				isSystem: Boolean(comment.system),
-				// Tag the plugin's own auto-reply instead of dropping it. It is posted with our
-				// token account (not the Issue author), so counting it as a human reply would
-				// report the bot's "已收到" as the first human response and mask real 48h+
-				// responsiveness — yet its timestamp is exactly what the ledger's robot column
-				// has to show, so it must survive the scan.
-				isAutoReply: isInternalIssueAutoReplyComment(
-					comment.body ?? comment.note,
-					this.settings.internalIssueAutoReplyTemplate,
-				),
-			})),
+			comments.map((comment) => {
+				const authorUsername = this.getCommentAuthorUsername(comment);
+				return {
+					authorUsername,
+					authorName: comment.author?.name ?? comment.user?.name ?? '',
+					createdAt: comment.created_at ?? '',
+					isSystem: Boolean(comment.system),
+					// Tag the plugin's own auto-reply instead of dropping it. It is posted with our
+					// token account (not the Issue author), so counting it as a human reply would
+					// report the bot's "已收到" as the first human response and mask real 48h+
+					// responsiveness — yet its timestamp is exactly what the ledger's robot column
+					// has to show, so it must survive the scan. The account must match the token
+					// pool: the same wording from a partner is a human reply (see
+					// isBotAcknowledgement).
+					isAutoReply: this.isBotAcknowledgement(comment.body ?? comment.note, authorUsername),
+				};
+			}),
 			classifyParty,
 		);
 	}
@@ -263,36 +369,27 @@ export default class GitlabLoader {
 
 	/**
 	 * Live pre-post gate for the internal auto-reply: true when the Issue already carries a
-	 * non-system comment that either matches the acknowledgement content (the hidden marker or
-	 * the configured template text) — regardless of who posted it, so the user's server-side
-	 * bot posting the same "已收到" counts as our own reply and suppresses a duplicate — or
-	 * comes from anyone other than the Issue author (a real human response). Content matching
-	 * mirrors findIssueResponseTimestamps, keeping the gate and the ledger's robot column on
-	 * one definition of "acknowledgement". The locally persisted first-response value can be
-	 * stale when a comment backfill was rate-limited, so the delivery decision must be
+	 * non-system comment that either is the plugin's own acknowledgement (the hidden marker or
+	 * the configured template text, from a token-pool account) — so any account of ours posting
+	 * the same "已收到" counts as our reply and suppresses a duplicate — or comes from anyone
+	 * other than the Issue author (a real human response). The two halves share
+	 * isBotAcknowledgement with buildIssueTimeline, keeping the gate and the ledger's robot
+	 * column on one definition of "acknowledgement". The locally persisted first-response value
+	 * can be stale when a comment backfill was rate-limited, so the delivery decision must be
 	 * re-verified against the API.
 	 */
 	async shouldSkipInternalAutoReply(repoName: string, issueIid: number, issueAuthorUsername: string): Promise<boolean> {
 		const comments = await this.loadIssueComments(repoName, issueIid);
 
-		const authorUsername = issueAuthorUsername.trim().toLowerCase();
+		const authorUsername = normalizeAccountUsername(issueAuthorUsername);
 		return comments.some((comment) => {
 			if (comment.system) {
 				return false;
 			}
-			if (isInternalIssueAutoReplyComment(
-				comment.body ?? comment.note,
-				this.settings.internalIssueAutoReplyTemplate,
-			)) {
+			const commenterUsername = normalizeAccountUsername(this.getCommentAuthorUsername(comment));
+			if (this.isBotAcknowledgement(comment.body ?? comment.note, commenterUsername)) {
 				return true;
 			}
-			const commenterUsername = (
-				comment.author?.username
-				?? comment.author?.login
-				?? comment.user?.login
-				?? comment.user?.username
-				?? ''
-			).trim().toLowerCase();
 			return Boolean(commenterUsername) && commenterUsername !== authorUsername;
 		});
 	}
@@ -358,4 +455,9 @@ export default class GitlabLoader {
 				logger(error.message);
 			});
 	}
+}
+
+/** Hosts differ in case (GitCode logins come back as typed), so accounts compare lowercased. */
+function normalizeAccountUsername(username: string | null | undefined): string {
+	return (username ?? '').trim().toLowerCase();
 }

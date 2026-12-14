@@ -421,6 +421,29 @@ describe('GitlabApi', () => {
 			expect(mockRequestUrl).toHaveBeenNthCalledWith(2, readParams('token-b'));
 		});
 
+		it('pins loadWithToken to the given token even while reads rotate across the pool', async () => {
+			GitlabApi.setReadTokenPool(['token-a', 'token-b']);
+			GitlabApi.configureRateLimit({requestsPerMinute: 60, sleep: async () => undefined, now: () => 0});
+			mockRequestUrl.mockResolvedValue(okResponse({login: 'vin_chen'}));
+			const userUrl = 'https://gitcode.com/api/v5/user';
+
+			// Identifying an account must ask the account behind THAT token; pooled rotation would
+			// answer the second lookup with token-a again and drop token-b's account from the set.
+			await expect(GitlabApi.loadWithToken(userUrl, 'token-b')).resolves.toEqual({login: 'vin_chen'});
+			await expect(GitlabApi.loadWithToken(userUrl, 'token-b')).resolves.toEqual({login: 'vin_chen'});
+
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(1, {
+				url: userUrl,
+				headers: {'PRIVATE-TOKEN': 'token-b'},
+				throw: false,
+			});
+			expect(mockRequestUrl).toHaveBeenNthCalledWith(2, {
+				url: userUrl,
+				headers: {'PRIVATE-TOKEN': 'token-b'},
+				throw: false,
+			});
+		});
+
 		it('writes comments through the pool as well (user directive 2026-12-14)', async () => {
 			const sleep = jest.fn().mockResolvedValue(undefined);
 			GitlabApi.setReadTokenPool(['token-a', 'token-b']);

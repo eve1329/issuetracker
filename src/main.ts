@@ -233,7 +233,10 @@ export default class GitlabIssuesPlugin extends Plugin {
 			new Notice(formatLocalNewIssueNotification(result.newIssues), 10_000);
 		}
 
-		await this.replyToInternalIssues(result.pendingInternalAutoReplyIssues ?? []);
+		await this.replyToInternalIssues(
+			result.pendingInternalAutoReplyIssues ?? [],
+			result.botAccountUsernames ?? [],
+		);
 
 		if (result.pendingFeishuIssues.length === 0) {
 			return;
@@ -251,12 +254,16 @@ export default class GitlabIssuesPlugin extends Plugin {
 		}
 	}
 
-	private async replyToInternalIssues(issues: InternalIssueAutoReplyCandidate[]) {
+	private async replyToInternalIssues(issues: InternalIssueAutoReplyCandidate[], botAccountUsernames: string[]) {
 		if (!this.settings.internalIssueAutoReplyEnabled || issues.length === 0) {
 			return;
 		}
 
 		const loader = new GitlabLoader(this.app, this.settings);
+		// The live gate below is account AND content, so this standalone loader needs the same
+		// token accounts the sync resolved; an empty set (resolution failed) keeps the older
+		// content-only rule, which errs toward not posting a duplicate.
+		loader.setBotAccountUsernames(botAccountUsernames);
 		let deliveredCount = 0;
 		const failures: string[] = [];
 		for (const issue of issues) {

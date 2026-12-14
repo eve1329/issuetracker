@@ -16,6 +16,7 @@ const mockFileSystem = jest.spyOn(Filesystem, 'default').mockReturnValue({
 } as any);
 
 const mockLoad = jest.spyOn(GitlabApi, "load");
+const mockLoadWithToken = jest.spyOn(GitlabApi, "loadWithToken");
 const mockLoadAllPages = jest.spyOn(GitlabApi, "loadAllPages");
 
 const mockSettings: GitlabIssuesSettings = normalizeSettings({
@@ -61,6 +62,7 @@ describe('GitlabLoader', () => {
 		mockPurgeExistingIssues.mockReset();
 		mockProcessIssues.mockReset();
 		mockLoad.mockReset();
+		mockLoadWithToken.mockReset();
 		mockLoadAllPages.mockReset();
 		mockSettings.gitlabUrl = 'https://gitlab.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
@@ -71,6 +73,7 @@ describe('GitlabLoader', () => {
 		mockSettings.gitlabIssuesLevel = 'project';
 		mockSettings.issueFilter = 'due_date=month';
 		mockSettings.filter = 'due_date=month';
+		mockSettings.gitlabReadTokens = [];
 		gitlabLoader = new GitlabLoader(mockApp, mockSettings);
 	});
 
@@ -288,6 +291,79 @@ describe('GitlabLoader', () => {
 		});
 	});
 
+	it('tags the acknowledgement as the robot reply only when the author is a token account', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		gitlabLoader.setBotAccountUsernames(['Vin_Chen']);
+		mockLoadAllPages.mockResolvedValueOnce([
+			// Account AND content: the plugin's own token account acknowledges.
+			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'vin_chen'}, body: '已收到，感谢反馈，我们会尽快跟进。'},
+			{created_at: '2026-06-17T09:45:00+08:00', author: {username: 'reviewer_b'}, body: 'looking into this'},
+		]);
+
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
+			firstResponseAt: '2026-06-17T09:45:00+08:00',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+		});
+	});
+
+	it('counts the same acknowledgement wording from another account as a human reply', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		// Only the plugin's token accounts are the robot (user decision 2026-12-14): a partner who
+		// pastes the same wording is a person answering, not the bot.
+		gitlabLoader.setBotAccountUsernames(['vin_chen']);
+		mockLoadAllPages.mockResolvedValueOnce([
+			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'partner_boss'}, body: '已收到，感谢反馈，我们会尽快跟进。'},
+		]);
+
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
+			firstResponseAt: '2026-06-17T09:20:00+08:00',
+			lastResponseAt: '2026-06-17T09:20:00+08:00',
+			firstAutoReplyAt: '',
+			firstResponderUsername: 'partner_boss',
+		});
+	});
+
+	it('counts a hand-written reply from the token account as a human reply', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		gitlabLoader.setBotAccountUsernames(['vin_chen']);
+		mockLoadAllPages.mockResolvedValueOnce([
+			// The token account is a real person's account; a genuine answer from it is a reply.
+			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'vin_chen'}, body: '已经定位到是配置问题，今天给修复版本'},
+		]);
+
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
+			firstResponseAt: '2026-06-17T09:20:00+08:00',
+			firstAutoReplyAt: '',
+			firstResponderUsername: 'vin_chen',
+		});
+	});
+
+	it('keeps the content-only rule when the token accounts could not be resolved', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		// No set injected (a failed /user lookup): fall back to the older content-only rule rather
+		// than losing the robot column entirely.
+		mockLoadAllPages.mockResolvedValueOnce([
+			{created_at: '2026-06-17T09:20:00+08:00', author: {username: 'anyone'}, body: '已收到，感谢反馈，我们会尽快跟进。'},
+		]);
+
+		const timeline = await gitlabLoader.loadIssueTimeline('docs', 16, 'partner_a', () => 'member');
+
+		expect(timeline).toMatchObject({
+			firstResponseAt: '',
+			firstAutoReplyAt: '2026-06-17T09:20:00+08:00',
+		});
+	});
+
 	it('derives the member/partner timeline from the same comment scan', async () => {
 		mockSettings.gitlabUrl = 'https://gitcode.com';
 		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
@@ -396,6 +472,70 @@ describe('GitlabLoader', () => {
 		]);
 
 		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(false);
+	});
+
+	it('skips when a token account already acknowledged under the injected account set', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		gitlabLoader.setBotAccountUsernames(['vin_chen']);
+		mockLoadAllPages.mockResolvedValueOnce([
+			{body: '<!-- issuetracker-auto-reply:CPF-KMP-CMP/docs#16 -->', author: {username: 'Vin_Chen'}},
+		]);
+
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'vin_chen')).resolves.toBe(true);
+	});
+
+	it('does not treat an acknowledgement from another account as a robot reply', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		gitlabLoader.setBotAccountUsernames(['vin_chen']);
+		mockLoadAllPages.mockResolvedValueOnce([
+			// The Issue author answered with the same wording; that is a human reply, so the gate
+			// must not suppress the plugin's acknowledgement.
+			{body: '已收到，感谢反馈，我们会尽快跟进。', author: {username: 'Partner_A'}},
+		]);
+
+		await expect(gitlabLoader.shouldSkipInternalAutoReply('docs', 16, 'partner_a')).resolves.toBe(false);
+	});
+
+	it('resolves the token accounts from every pooled token with GET /user', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockSettings.gitlabReadTokens = ['token-b'];
+		mockLoadWithToken
+			.mockResolvedValueOnce({login: ' Vin_Chen '})
+			.mockResolvedValueOnce({login: 'AI-Bot'});
+
+		try {
+			const usernames = await gitlabLoader.resolveBotAccountUsernames();
+
+			// Trimmed and lowercased so a host that echoes the login in another case still matches.
+			expect([...usernames].sort()).toEqual(['ai-bot', 'vin_chen']);
+			// Pinned per token, not through the pooled rotation: asking both through the pool would
+			// answer with whichever account had the earliest slot and miss the other one.
+			expect(mockLoadWithToken).toHaveBeenNthCalledWith(1, 'https://gitcode.com/api/v5/user', 'test-token');
+			expect(mockLoadWithToken).toHaveBeenNthCalledWith(2, 'https://gitcode.com/api/v5/user', 'token-b');
+			expect(mockLoad).not.toHaveBeenCalled();
+		} finally {
+			mockSettings.gitlabReadTokens = [];
+		}
+	});
+
+	it('fails the token account resolution when an account cannot be named', async () => {
+		mockSettings.gitlabUrl = 'https://gitcode.com';
+		mockSettings.apiBaseUrl = 'https://gitcode.com/api/v5';
+		mockSettings.gitlabReadTokens = ['token-b'];
+		mockLoadWithToken
+			.mockResolvedValueOnce({login: 'vin_chen'})
+			.mockRejectedValueOnce(new Error('401 Unauthorized'));
+
+		try {
+			// One unknown account would silently change the robot rule for that token, so the whole
+			// resolution fails and the caller keeps the content-only fallback.
+			await expect(gitlabLoader.resolveBotAccountUsernames()).rejects.toThrow(/401 Unauthorized/);
+		} finally {
+			mockSettings.gitlabReadTokens = [];
+		}
 	});
 
 	it('loads repo issues with the GitHub repository endpoint when configured against GitHub', async () => {

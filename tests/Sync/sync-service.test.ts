@@ -28,6 +28,8 @@ const mockLoadRepoPulls = jest.fn();
 const mockLoadPullLinkedIssueKeys = jest.fn();
 const mockLoadInternalMemberIndex = jest.fn();
 const mockResolveRepoNames = jest.fn();
+const mockResolveBotAccountUsernames = jest.fn();
+const mockSetBotAccountUsernames = jest.fn();
 
 jest.spyOn(FilesystemModule, "default").mockImplementation(() => ({
 	ensureFolders: mockEnsureFolders,
@@ -48,11 +50,20 @@ jest.spyOn(GitlabLoaderModule, "default").mockImplementation(() => ({
 	loadRepoPulls: mockLoadRepoPulls,
 	loadPullLinkedIssueKeys: mockLoadPullLinkedIssueKeys,
 	resolveRepoNames: mockResolveRepoNames,
+	resolveBotAccountUsernames: mockResolveBotAccountUsernames,
+	setBotAccountUsernames: mockSetBotAccountUsernames,
 }) as any);
 
 jest.spyOn(MemberLoaderModule, "default").mockImplementation(() => ({
 	loadInternalMemberIndex: mockLoadInternalMemberIndex,
 }) as any);
+
+/**
+ * The token accounts the mocked resolver hands back by default. Every run() injects them into the
+ * loader (the acknowledgement check is account AND content) and returns them for the delivery step,
+ * so a strict result assertion has to include them.
+ */
+const DEFAULT_BOT_ACCOUNT_USERNAMES = ['vin_chen'];
 
 function makeSettings(overrides: Partial<GitlabIssuesSettings> = {}): GitlabIssuesSettings {
 	return normalizeSettings({
@@ -303,6 +314,8 @@ describe('SyncService', () => {
 		mockLoadPullLinkedIssueKeys.mockReset();
 		mockLoadInternalMemberIndex.mockReset();
 		mockResolveRepoNames.mockReset();
+		mockResolveBotAccountUsernames.mockReset();
+		mockSetBotAccountUsernames.mockReset();
 		mockEnsureFolders.mockResolvedValue(undefined);
 		mockWriteJson.mockResolvedValue(undefined);
 		mockWriteIssueNotes.mockResolvedValue([]);
@@ -320,6 +333,9 @@ describe('SyncService', () => {
 		mockLoadPullLinkedIssueKeys.mockResolvedValue([]);
 		mockLoadInternalMemberIndex.mockResolvedValue(makeInternalMemberLoadResult());
 		mockResolveRepoNames.mockImplementation(async () => ['repo-a']);
+		// A resolved token account by default: the acknowledgement check is account+content, and
+		// without a set every sync would log the content-only fallback warning.
+		mockResolveBotAccountUsernames.mockResolvedValue(new Set(['vin_chen']));
 	});
 
 	afterEach(() => {
@@ -339,6 +355,50 @@ describe('SyncService', () => {
 			expect(setReadTokenPool).toHaveBeenCalledWith(['test-token', 'token-a', 'token-b']);
 		} finally {
 			setReadTokenPool.mockRestore();
+		}
+	});
+
+	it('resolves the token accounts and injects the robot account set before scanning comments', async () => {
+		const settings = makeSettings({repoList: ['repo-a'], internalIssueAutoReplyEnabled: true});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+
+		const result = await new SyncService(mockApp, settings).run();
+
+		// The acknowledgement check is account AND content, so the loader must know which accounts
+		// the plugin's tokens belong to before the first timeline scan.
+		expect(mockResolveBotAccountUsernames).toHaveBeenCalledTimes(1);
+		expect(mockSetBotAccountUsernames).toHaveBeenCalledWith(new Set(['vin_chen']));
+		// The delivery step builds its own loader for the live re-check, so it reuses this set
+		// instead of spending another request per token.
+		expect(result.botAccountUsernames).toEqual(['vin_chen']);
+	});
+
+	it('keeps syncing and warns when the token account cannot be resolved', async () => {
+		const settings = makeSettings({repoList: ['repo-a']});
+		const loggerSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+		mockResolveBotAccountUsernames.mockRejectedValueOnce(new Error('401 Unauthorized'));
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+
+		try {
+			const result = await new SyncService(mockApp, settings).run();
+
+			// An unresolvable /user only downgrades the robot check to content-only: the sync must
+			// still succeed, the loader keeps no account set, and the reason stays visible.
+			expect(result.syncStatus).toBe('success');
+			expect(result.botAccountUsernames).toBeUndefined();
+			expect(mockSetBotAccountUsernames).not.toHaveBeenCalled();
+			expect(mockWriteJson).toHaveBeenCalledWith(
+				'GitCode Issues/meta/sync-state.json',
+				expect.objectContaining({
+					syncStatus: 'success',
+					warningMessages: [
+						expect.stringContaining('falls back to content-only'),
+					],
+				}),
+			);
+			expect(loggerSpy).toHaveBeenCalledWith(expect.stringContaining('falls back to content-only'));
+		} finally {
+			loggerSpy.mockRestore();
 		}
 	});
 
@@ -431,6 +491,7 @@ describe('SyncService', () => {
 			ledgerWriteFailed: false,
 			newIssues: [],
 			pendingFeishuIssues: [],
+			botAccountUsernames: DEFAULT_BOT_ACCOUNT_USERNAMES,
 		});
 	});
 
@@ -706,6 +767,7 @@ describe('SyncService', () => {
 			ledgerWriteFailed: false,
 			newIssues: [],
 			pendingFeishuIssues: [],
+			botAccountUsernames: DEFAULT_BOT_ACCOUNT_USERNAMES,
 		});
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',
@@ -736,6 +798,7 @@ describe('SyncService', () => {
 			ledgerWriteFailed: true,
 			newIssues: [],
 			pendingFeishuIssues: [],
+			botAccountUsernames: DEFAULT_BOT_ACCOUNT_USERNAMES,
 		});
 	});
 
@@ -1389,6 +1452,7 @@ describe('SyncService', () => {
 			ledgerWriteFailed: false,
 			newIssues: [],
 			pendingFeishuIssues: [],
+			botAccountUsernames: DEFAULT_BOT_ACCOUNT_USERNAMES,
 		});
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',

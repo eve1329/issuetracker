@@ -68,6 +68,12 @@ export interface SyncRunResult {
 	newIssues: NewIssue[];
 	pendingFeishuIssues: NewIssue[];
 	pendingInternalAutoReplyIssues?: InternalIssueAutoReplyCandidate[];
+	/**
+	 * Normalized logins of the accounts behind the plugin's tokens. The delivery step builds its
+	 * own loader to re-verify comments live, and the acknowledgement check is account+content, so
+	 * it needs the same set the sync used — resolving it a second time would cost extra requests.
+	 */
+	botAccountUsernames?: string[];
 }
 
 type LedgerWriteStage = 'prepare' | 'state' | 'xlsx' | 'final-state' | 'cleanup';
@@ -153,6 +159,20 @@ export default class SyncService {
 			`${this.settings.metaFolder}/issue-ledger-state.json`,
 		);
 		const warningMessages: string[] = [];
+		// Whether a comment is the plugin's own acknowledgement is now account AND content, so the
+		// token accounts must be known before the first comment scan. One request per pooled token;
+		// a failure only downgrades the robot check to the older content-only rule — it must never
+		// block the sync or mark it degraded, because a swallowed warning would hide a real
+		// partner reply being counted as the bot's.
+		let botAccountUsernames: Set<string> = new Set<string>();
+		try {
+			botAccountUsernames = await this.loader.resolveBotAccountUsernames();
+			this.loader.setBotAccountUsernames(botAccountUsernames);
+		} catch (error) {
+			const message = `Failed to resolve the plugin token account; the robot acknowledgement check falls back to content-only: ${this.getErrorMessage(error)}`;
+			warningMessages.push(message);
+			logger(message);
+		}
 		const repoNames = await this.loader.resolveRepoNames();
 		this.reportProgress('members', 5, `已发现 ${repoNames.length} 个仓库，正在同步内部成员`);
 
@@ -604,6 +624,9 @@ export default class SyncService {
 		);
 
 		const result: SyncRunResult = {syncStatus, ledgerWriteFailed, newIssues, pendingFeishuIssues};
+		if (botAccountUsernames.size > 0) {
+			result.botAccountUsernames = [...botAccountUsernames];
+		}
 		if (this.settings.internalIssueAutoReplyEnabled && downstreamHealthy && nextInternalAutoReplyState) {
 			result.pendingInternalAutoReplyIssues = pendingInternalAutoReplyIssues;
 		}

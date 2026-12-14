@@ -262,8 +262,19 @@ export default class GitlabApi {
 	}
 
 	static load<T>(url: string, gitlabToken: string): Promise<T> {
-		const candidateTokens = GitlabApi.resolveReadTokens(gitlabToken);
+		return GitlabApi.requestJson<T>(url, GitlabApi.resolveReadTokens(gitlabToken));
+	}
 
+	/**
+	 * Reads with exactly this token, bypassing the pool rotation. Identifying an account is the one
+	 * read that must be answered by a specific token: asking `/user` through the pool would land
+	 * both requests on whichever account had the earliest slot and silently miss the other one.
+	 */
+	static loadWithToken<T>(url: string, gitlabToken: string): Promise<T> {
+		return GitlabApi.requestJson<T>(url, [gitlabToken]);
+	}
+
+	private static requestJson<T>(url: string, candidateTokens: string[]): Promise<T> {
 		return GitlabApi.performRequest(
 			(token) => {
 				const requestUrlString = GitlabApi.appendTokenQueryIfNeeded(url, token);
@@ -287,7 +298,8 @@ export default class GitlabApi {
 
 	static create<T>(url: string, gitlabToken: string, body: unknown): Promise<T> {
 		// 用户 2026-12-14：「回复也可以一起，没必要分这些」——写请求同样在池里轮流。
-		// ack 的识别是按内容（marker / 模板文本）做的，不看账号，所以换账号发不影响台账口径；
+		// ack 的识别 2026-12-14 起是「令牌账号 + 内容」双条件（见 GitlabLoader.resolveBotAccountUsernames），
+		// 池里每个账号都会被解析进机器人账号集合，所以换账号发不影响台账口径；
 		// 唯一可见的变化是「已收到」可能由池里任一账号发出。
 		const candidateTokens = GitlabApi.resolveReadTokens(gitlabToken);
 
