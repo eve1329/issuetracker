@@ -1,6 +1,7 @@
 import {InternalMemberIndex} from "../Members/member-types";
 import {Issue} from "../GitlabLoader/issue-types";
 import {ClassificationRules} from "../SettingsTab/settings-types";
+import {extractLabelNames} from "../Issues/issue-labels";
 
 export function matchInternalAuthor(username: string, index: InternalMemberIndex) {
 	const match = index.usernames[username];
@@ -22,9 +23,7 @@ export function classifyIssue(
 	issue: Pick<Issue, 'title' | 'labels'>,
 	rules: ClassificationRules,
 ) {
-	const labelNames = Array.isArray(issue.labels)
-		? issue.labels
-		: Object.keys(issue.labels ?? {});
+	const labelNames = extractLabelNames(issue.labels);
 
 	for (const [prefix, requestKind] of Object.entries(rules.titlePrefixes)) {
 		if (issue.title.startsWith(prefix)) {

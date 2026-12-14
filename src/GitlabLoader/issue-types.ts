@@ -40,11 +40,41 @@ export interface IssueComment {
 	readonly author?: {
 		readonly username?: string;
 		readonly login?: string;
+		readonly name?: string;
 	};
 	readonly user?: {
 		readonly username?: string;
 		readonly login?: string;
+		readonly name?: string;
 	};
+}
+
+/** A label as GitCode returns it: an object with a display name, not a bare string. */
+export interface IssueLabel {
+	readonly id?: number | string;
+	readonly name?: string;
+	readonly title?: string;
+	readonly color?: string;
+}
+
+export interface PullRequest {
+	readonly number?: number | string;
+	readonly iid?: number | string;
+	readonly html_url?: string;
+	readonly web_url?: string;
+	readonly title?: string;
+	readonly body?: string;
+	readonly updated_at?: string;
+	readonly state?: string;
+}
+
+/** An Issue as returned by `GET /repos/{org}/{repo}/pulls/{number}/issues`. */
+export interface PullLinkedIssue {
+	readonly number?: number | string;
+	readonly html_url?: string;
+	readonly web_url?: string;
+	readonly title?: string;
+	readonly state?: string;
 }
 
 export interface Epic {
@@ -79,6 +109,12 @@ export interface ShortIssue {
 	readonly created_at: string,
 	readonly updated_at: string
 	readonly number?: number | string,
+	/** GitCode's close timestamp; empty while the Issue is open. */
+	readonly finished_at?: string,
+	/** Total comment count reported by the Issue list endpoint. */
+	readonly comments?: number,
+	/** Issue body; the repo template writes 严重程度 into it. */
+	readonly body?: string,
 }
 
 export interface Issue extends ShortIssue {
@@ -91,7 +127,7 @@ export interface Issue extends ShortIssue {
 	readonly user?: GitCodeUser;
 	readonly closed_by?: Assignee;
 	readonly epic?: Epic;
-	readonly labels: string[] | Record<string, string>;
+	readonly labels: string[] | Record<string, string> | IssueLabel[];
 	readonly upvotes?: number;
 	readonly downvotes?: number;
 	readonly merge_requests_count?: number;

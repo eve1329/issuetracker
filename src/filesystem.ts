@@ -83,10 +83,13 @@ export default class Filesystem {
 		}
 	}
 
-	public async writeIssueNotes(notes: NormalizedIssueNote[]) {
+	public async writeIssueNotes(
+		notes: NormalizedIssueNote[],
+		onProgress?: (completed: number, total: number) => void,
+	) {
 		const failures: Array<{path: string; message: string}> = [];
 
-		for (const note of notes) {
+		for (const [index, note] of notes.entries()) {
 			const path = `${this.settings.issuesFolder}/${this.buildIssueNoteFileName(note)}.md`;
 
 			try {
@@ -97,6 +100,8 @@ export default class Filesystem {
 					message: error instanceof Error ? error.message : String(error),
 				});
 			}
+
+			onProgress?.(index + 1, notes.length);
 		}
 
 		return failures;
@@ -138,7 +143,10 @@ export default class Filesystem {
 		return basenames;
 	}
 
-	public async purgeIssueNotes(repoNames?: string[]) {
+	public async purgeIssueNotes(
+		repoNames?: string[],
+		onProgress?: (completed: number, total: number) => void,
+	) {
 		const issueFolder = this.vault.getAbstractFileByPath(this.settings.issuesFolder);
 
 		if (!(issueFolder instanceof TFolder)) {
@@ -153,9 +161,10 @@ export default class Filesystem {
 			}
 		});
 
-		for (const file of filesToDelete) {
+		for (const [index, file] of filesToDelete.entries()) {
 			if (!repoNameSet) {
 				await this.vault.delete(file);
+				onProgress?.(index + 1, filesToDelete.length);
 				continue;
 			}
 
@@ -163,6 +172,7 @@ export default class Filesystem {
 			if (note && repoNameSet.has(note.sourceRepo)) {
 				await this.vault.delete(file);
 			}
+			onProgress?.(index + 1, filesToDelete.length);
 		}
 	}
 
@@ -266,25 +276,38 @@ export default class Filesystem {
 				state: String(frontmatter.state ?? ''),
 				createdAt: String(frontmatter.createdAt ?? ''),
 				updatedAt: String(frontmatter.updatedAt ?? ''),
+				closedAt: String(frontmatter.closedAt ?? ''),
 				webUrl: String(frontmatter.webUrl ?? ''),
 				projectId: Number(frontmatter.projectId),
 				projectPath: String(frontmatter.projectPath ?? ''),
 				sourceScope: String(frontmatter.sourceScope ?? 'project') as NormalizedIssueNote['sourceScope'],
 				sourceRepo: String(frontmatter.sourceRepo ?? ''),
 				authorUsername: String(frontmatter.authorUsername ?? ''),
-					authorName: String(frontmatter.authorName ?? ''),
-					isInternalAuthor: Boolean(frontmatter.isInternalAuthor),
-					internalMatchedBy: String(frontmatter.internalMatchedBy ?? 'none') as NormalizedIssueNote['internalMatchedBy'],
-					firstResponseAt: String(frontmatter.firstResponseAt ?? ''),
-					firstResponseCheckedAt: String(frontmatter.firstResponseCheckedAt ?? ''),
-					lastResponseAt: String(frontmatter.lastResponseAt ?? ''),
-					lastResponseCheckedAt: String(frontmatter.lastResponseCheckedAt ?? ''),
-					// Notes written before the robot-acknowledgement column existed have neither
-					// field; tolerate the gap instead of throwing, because one malformed note
-					// would fail the whole ledger write and mark the sync degraded.
-					firstAutoReplyAt: String(frontmatter.firstAutoReplyAt ?? ''),
-					autoReplyCheckedAt: String(frontmatter.autoReplyCheckedAt ?? ''),
-					labels: Array.isArray(frontmatter.labels) ? frontmatter.labels.map((label: unknown) => String(label)) : [],
+				authorName: String(frontmatter.authorName ?? ''),
+				isInternalAuthor: Boolean(frontmatter.isInternalAuthor),
+				internalMatchedBy: String(frontmatter.internalMatchedBy ?? 'none') as NormalizedIssueNote['internalMatchedBy'],
+				firstResponseAt: String(frontmatter.firstResponseAt ?? ''),
+				firstResponseCheckedAt: String(frontmatter.firstResponseCheckedAt ?? ''),
+				lastResponseAt: String(frontmatter.lastResponseAt ?? ''),
+				lastResponseCheckedAt: String(frontmatter.lastResponseCheckedAt ?? ''),
+				// Notes written before the robot-acknowledgement column existed have neither
+				// field; tolerate the gap instead of throwing, because one malformed note
+				// would fail the whole ledger write and mark the sync degraded.
+				firstAutoReplyAt: String(frontmatter.firstAutoReplyAt ?? ''),
+				autoReplyCheckedAt: String(frontmatter.autoReplyCheckedAt ?? ''),
+				commentCount: toOptionalFiniteNumber(frontmatter.commentCount),
+				severity: String(frontmatter.severity ?? ''),
+				firstResponderUsername: String(frontmatter.firstResponderUsername ?? ''),
+				firstResponderName: String(frontmatter.firstResponderName ?? ''),
+				cpfFirstReplyAt: String(frontmatter.cpfFirstReplyAt ?? ''),
+				partnerNextReplyAt: String(frontmatter.partnerNextReplyAt ?? ''),
+				lastPartnerReplyAt: String(frontmatter.lastPartnerReplyAt ?? ''),
+				lastMemberReplyAt: String(frontmatter.lastMemberReplyAt ?? ''),
+				partnerStayMs: toFiniteNumber(frontmatter.partnerStayMs),
+				timelineCheckedAt: String(frontmatter.timelineCheckedAt ?? ''),
+				relatedPulls: toStringArray(frontmatter.relatedPulls),
+				pullLinksCheckedAt: String(frontmatter.pullLinksCheckedAt ?? ''),
+				labels: toStringArray(frontmatter.labels),
 				issueTypeRaw: String(frontmatter.issueTypeRaw ?? ''),
 				requestKind: String(frontmatter.requestKind ?? 'unknown') as NormalizedIssueNote['requestKind'],
 				requestKindMatchedBy: String(frontmatter.requestKindMatchedBy ?? 'none') as NormalizedIssueNote['requestKindMatchedBy'],
@@ -305,4 +328,26 @@ export default class Filesystem {
 
 		return parseYaml(match[1]);
 	}
+}
+
+function toFiniteNumber(value: unknown) {
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Keeps "never recorded" (absent, null, blank) apart from a recorded 0, so a note written
+ * before a numeric field existed cannot be read as a measured zero.
+ */
+function toOptionalFiniteNumber(value: unknown) {
+	if (value === undefined || value === null || value === '') {
+		return undefined;
+	}
+
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function toStringArray(value: unknown) {
+	return Array.isArray(value) ? value.map((entry: unknown) => String(entry)) : [];
 }
