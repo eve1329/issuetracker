@@ -1,0 +1,28 @@
+src/Issues/issue-note.ts
+  h_4736c9da8bbf07 39-51,110-111
+src/Reports/issue-ledger-builder.ts
+  h_4736c9da8bbf07 283-288,563-565,567
+src/Sync/sync-service.ts
+  h_4736c9da8bbf07 1063-1068
+src/filesystem.ts
+  h_4736c9da8bbf07 300-305
+tests/Issues/issue-note.test.ts
+  h_4736c9da8bbf07 200-244
+tests/Reports/issue-ledger-builder.test.ts
+  h_4736c9da8bbf07 565-634,647-669
+tests/Sync/sync-service.test.ts
+  h_4736c9da8bbf07 1795-1870
+tests/filesystem.test.ts
+  h_4736c9da8bbf07 135-198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "271677034f4434678662015b61cd397484665916",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
