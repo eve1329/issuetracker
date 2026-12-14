@@ -1,0 +1,26 @@
+src/GitlabLoader/gitlab-api.ts
+  h_4736c9da8bbf07 265-275,277,301-302
+src/GitlabLoader/gitlab-loader.ts
+  h_4736c9da8bbf07 13-18,23-28,35-130,277-293,372-378,384,389-390,459-463
+src/Sync/sync-service.ts
+  h_4736c9da8bbf07 71-76,162-175,627-629
+src/main.ts
+  h_4736c9da8bbf07 236-239,257,263-266
+tests/GitlabLoader/gitlab-api.test.ts
+  h_4736c9da8bbf07 424-446
+tests/GitlabLoader/gitlab-loader.test.ts
+  h_4736c9da8bbf07 19,65,76,294-366,477-540
+tests/Sync/sync-service.test.ts
+  h_4736c9da8bbf07 31-32,53-54,61-67,317-318,336-338,361-404,494,770,801,1455
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "c2cb21a66a23dcf728bd50ce3b8a2ffc58c19936",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
