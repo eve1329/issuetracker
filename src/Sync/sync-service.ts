@@ -27,7 +27,8 @@ import {
 import {buildDailyReport, buildDailyReportMarkdown} from "../Reports/daily-report-builder";
 import {buildAiBriefMarkdown} from "../Reports/ai-brief-builder";
 import {buildIssueLedger, IssueLedgerSerialState} from "../Reports/issue-ledger-builder";
-import {buildIssueLedgerXlsx} from "../Reports/issue-ledger-xlsx-builder";
+import {buildIssueLedgerWs2} from "../Reports/issue-ledger-ws2-builder";
+import {buildIssueLedgerWs2Xlsx} from "../Reports/issue-ledger-ws2-xlsx-builder";
 import {buildLegacyIssueLedger} from "../Reports/issue-ledger-legacy-builder";
 import {buildLegacyIssueLedgerXlsx} from "../Reports/issue-ledger-legacy-xlsx-builder";
 import {buildIssueClosureNotice, IssueClosureState} from "../Reports/issue-closure-notice-builder";
@@ -392,10 +393,22 @@ export default class SyncService {
 			);
 			ledgerWriteStage = 'xlsx';
 			this.reportProgress('ledger', 94, '正在写入 Excel 台账');
-			await this.fs.writeBinary(`${this.settings.reportsFolder}/issue-ledger.xlsx`, buildIssueLedgerXlsx(ledger.rows));
+			// 线上「工作表 2」29 列台账（用户 2026-12-14：改成按线上当前表头出这份，24 列的
+			// issue-ledger.xlsx「这版本可以不需要了」）。与旧版 18 列台账同级、单独 try/catch：
+			// 写不出来只记一条 warning，既不拦掉后面的状态推进，也不把整轮同步判成 degraded。
+			try {
+				await this.fs.writeBinary(
+					`${this.settings.reportsFolder}/issue-ledger-ws2.xlsx`,
+					buildIssueLedgerWs2Xlsx(buildIssueLedgerWs2(persistedNotes, ledgerSettings, previousLedgerState)),
+				);
+			} catch (ws2Error) {
+				const message = `Failed to write ws2 issue ledger: ${this.getErrorMessage(ws2Error)}`;
+				warningMessages.push(message);
+				logger(message);
+			}
 			// 旧版 18 列台账（用户 2026-12-14：与新版并行输出，对标线上腾讯文档「工作表1」）。它单独
 			// try/catch：这张表是线上手工表的镜像，写不出来只记一条 warning —— 既不影响刚写完的
-			// 24 列新版台账，也不把整轮同步判成 degraded。
+			// 工作表2 台账，也不把整轮同步判成 degraded。
 			try {
 				await this.fs.writeBinary(
 					`${this.settings.reportsFolder}/issue-ledger-legacy.xlsx`,

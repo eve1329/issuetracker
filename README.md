@@ -33,7 +33,7 @@ The current implementation is verified against GitCode and GitLab-style issue AP
 - `GitCode Issues/meta/issue-notification-state.json`
 - `GitCode Issues/meta/internal-issue-auto-reply-state.json`
 - `GitCode Issues/meta/sync-state.json`
-- `GitCode Issues/reports/issue-ledger.xlsx`
+- `GitCode Issues/reports/issue-ledger-ws2.xlsx`
 - `GitCode Issues/reports/internal-member-identity-review.md`
 - `GitCode Issues/reports/issue-close-reminders.md`
 - `GitCode Issues/reports/daily/YYYY-MM-DD.md`
@@ -160,7 +160,7 @@ IssueTracker 是一个本地 Obsidian 插件工作区，用来把 Git 代码托�
 - `GitCode Issues/meta/issue-notification-state.json`
 - `GitCode Issues/meta/internal-issue-auto-reply-state.json`
 - `GitCode Issues/meta/sync-state.json`
-- `GitCode Issues/reports/issue-ledger.xlsx`
+- `GitCode Issues/reports/issue-ledger-ws2.xlsx`
 - `GitCode Issues/reports/internal-member-identity-review.md`
 - `GitCode Issues/reports/issue-close-reminders.md`
 - `GitCode Issues/reports/daily/YYYY-MM-DD.md`

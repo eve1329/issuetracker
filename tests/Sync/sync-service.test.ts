@@ -779,7 +779,7 @@ describe('SyncService', () => {
 		);
 	});
 
-	it('reports a visible Excel ledger failure after the write fails', async () => {
+	it('keeps the sync successful when the 工作表2 workbook write fails', async () => {
 		const settings = makeSettings({repoList: ['repo-a'], generateDailyReports: false});
 		const onProgress = jest.fn();
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
@@ -788,14 +788,23 @@ describe('SyncService', () => {
 
 		const result = await new SyncService(mockApp, settings, onProgress).run();
 
+		expect(mockWriteJson).toHaveBeenCalledWith(
+			'GitCode Issues/meta/sync-state.json',
+			expect.objectContaining({
+				syncStatus: 'success',
+				warningMessages: expect.arrayContaining([
+					expect.stringContaining('Failed to write ws2 issue ledger: XLSX write failed'),
+				]),
+			}),
+		);
 		expect(onProgress).toHaveBeenLastCalledWith({
 			phase: 'complete',
 			percent: 100,
-			message: '同步完成，但 Excel 台账刷新失败',
+			message: '同步完成，Excel 台账已刷新',
 		});
 		expect(result).toEqual({
-			syncStatus: 'degraded',
-			ledgerWriteFailed: true,
+			syncStatus: 'success',
+			ledgerWriteFailed: false,
 			newIssues: [],
 			pendingFeishuIssues: [],
 			botAccountUsernames: DEFAULT_BOT_ACCOUNT_USERNAMES,
@@ -2547,7 +2556,7 @@ describe('SyncService', () => {
 		};
 		expect(mockWriteBinary).toHaveBeenNthCalledWith(
 			1,
-			'GitCode Issues/reports/issue-ledger.xlsx',
+			'GitCode Issues/reports/issue-ledger-ws2.xlsx',
 			expect.any(Uint8Array),
 		);
 		expect(mockRemoveFileIfExists).toHaveBeenCalledWith('GitCode Issues/reports/issue-ledger.csv');
@@ -2567,7 +2576,7 @@ describe('SyncService', () => {
 		);
 	});
 
-	it('writes the legacy 18-column ledger right after the 24-column ledger', async () => {
+	it('writes the 工作表2 29-column ledger and the legacy 18-column ledger, and no 24-column workbook', async () => {
 		const settings = makeSettings({generateDailyReports: false});
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
 		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
@@ -2576,7 +2585,7 @@ describe('SyncService', () => {
 
 		expect(mockWriteBinary).toHaveBeenNthCalledWith(
 			1,
-			'GitCode Issues/reports/issue-ledger.xlsx',
+			'GitCode Issues/reports/issue-ledger-ws2.xlsx',
 			expect.any(Uint8Array),
 		);
 		expect(mockWriteBinary).toHaveBeenNthCalledWith(
@@ -2584,13 +2593,34 @@ describe('SyncService', () => {
 			'GitCode Issues/reports/issue-ledger-legacy.xlsx',
 			expect.any(Uint8Array),
 		);
+		// 用户 2026-12-14：「这版本可以不需要了」—— 24 列那份不再产出，但不删 builder 文件。
+		const writtenPaths = mockWriteBinary.mock.calls.map(([path]) => path as string);
+		expect(writtenPaths).not.toContain('GitCode Issues/reports/issue-ledger.xlsx');
+		expect(new TextDecoder().decode(mockWriteBinary.mock.calls[0][1] as Uint8Array)).toContain('<sheet name="工作表2"');
 		const legacyText = new TextDecoder().decode(mockWriteBinary.mock.calls[1][1] as Uint8Array);
 		expect(legacyText).toContain('<sheet name="工作表1"');
 		expect(legacyText).toContain('机器人回复时间');
 		expect(legacyText).toContain('<autoFilter ref="A1:R2"/>');
 	});
 
-	it('only warns when the legacy ledger write fails, leaving sync and the 24-column ledger intact', async () => {
+	it('writes the 工作表2 ledger with 29 columns ending at AC and three blank 数据化 columns', async () => {
+		const settings = makeSettings({generateDailyReports: false});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
+
+		await new SyncService(mockApp, settings).run();
+
+		const ws2Text = new TextDecoder().decode(mockWriteBinary.mock.calls[0][1] as Uint8Array);
+		expect(ws2Text).toContain('<c r="A1" s="1" t="inlineStr"><is><t>社区</t></is></c>');
+		expect(ws2Text).toContain('<c r="AC1" s="1" t="inlineStr"><is><t>最后更新时间</t></is></c>');
+		expect(ws2Text).toContain('<autoFilter ref="A1:AC2"/>');
+		expect(ws2Text).toContain('<c r="M1" s="1" t="inlineStr"><is><t>创建时间-数据化</t></is></c>');
+		expect(ws2Text).toContain('<c r="M2" s="3" t="inlineStr"><is><t></t></is></c>');
+		expect(ws2Text).toContain('<c r="N2" s="3" t="inlineStr"><is><t></t></is></c>');
+		expect(ws2Text).toContain('<c r="Y2" s="3" t="inlineStr"><is><t></t></is></c>');
+	});
+
+	it('only warns when the legacy ledger write fails, leaving sync and the 工作表2 ledger intact', async () => {
 		const settings = makeSettings({generateDailyReports: false});
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
 		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
@@ -2603,7 +2633,7 @@ describe('SyncService', () => {
 		await new SyncService(mockApp, settings).run();
 
 		expect(mockWriteBinary).toHaveBeenCalledWith(
-			'GitCode Issues/reports/issue-ledger.xlsx',
+			'GitCode Issues/reports/issue-ledger-ws2.xlsx',
 			expect.any(Uint8Array),
 		);
 		// 状态从 pre-Excel 基线推进到最终 serial state —— 旧表失败不能拦掉这一步。
@@ -2662,7 +2692,7 @@ describe('SyncService', () => {
 		await new SyncService(mockApp, settings).run();
 
 		expect(mockWriteBinary).toHaveBeenCalledWith(
-			'GitCode Issues/reports/issue-ledger.xlsx',
+			'GitCode Issues/reports/issue-ledger-ws2.xlsx',
 			expect.any(Uint8Array),
 		);
 		expect(mockWriteJson).toHaveBeenCalledWith(
@@ -2758,14 +2788,13 @@ describe('SyncService', () => {
 		);
 	});
 
-	it('marks sync degraded when the issue ledger Excel file cannot be persisted', async () => {
+	it('only warns when the 工作表2 workbook cannot be persisted, keeping the ledger state advancing', async () => {
 		const settings = makeSettings({generateDailyReports: false});
-		const onProgress = jest.fn();
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
 		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
 		mockWriteBinary.mockRejectedValueOnce(new Error('XLSX store unavailable'));
 
-		await new SyncService(mockApp, settings, onProgress).run();
+		await new SyncService(mockApp, settings).run();
 
 		// The pre-Excel state must be durable before the workbook is attempted. Asserted by path
 		// (not by call index) because the pull-link index now writes on every sync too.
@@ -2776,21 +2805,21 @@ describe('SyncService', () => {
 				serialByIssueKey: {'CPF-KMP-CMP/repo-a#78': 1},
 			}),
 		]);
+		// 工作表2 写失败只记一条 warning：状态照样推进到最终 serial state，整轮同步不判 degraded。
+		expect(mockWriteJson).toHaveBeenCalledWith(
+			'GitCode Issues/meta/issue-ledger-state.json',
+			expect.objectContaining({nextSerial: 2}),
+		);
 		expect(mockWriteJson).toHaveBeenCalledWith(
 			'GitCode Issues/meta/sync-state.json',
 			expect.objectContaining({
-				syncStatus: 'degraded',
-				repositorySyncStatus: 'degraded',
+				syncStatus: 'success',
+				repositorySyncStatus: 'success',
 				warningMessages: expect.arrayContaining([
-					expect.stringContaining('Failed to write issue ledger: XLSX store unavailable'),
+					expect.stringContaining('Failed to write ws2 issue ledger: XLSX store unavailable'),
 				]),
-				}),
-			);
-		expect(onProgress).toHaveBeenLastCalledWith({
-			phase: 'complete',
-			percent: 100,
-			message: '同步完成，但 Excel 台账刷新失败',
-		});
+			}),
+		);
 	});
 
 	it('normalizes GitHub-style issues that use html_url login and object labels', async () => {
