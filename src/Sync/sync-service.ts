@@ -1060,6 +1060,12 @@ export default class SyncService {
 			// ledger can leave the cell blank instead of asserting an Issue has no comments.
 			commentCount: typeof issue.comments === 'number' ? issue.comments : existingNote?.commentCount,
 			severity: this.resolveSeverity(issue, existingNote),
+			// Never re-derived from the body: the AI channel fills the gap the template leaves, and
+			// blanking it here would erase it before it ever reached the ledger.
+			aiSeverity: existingNote?.aiSeverity ?? '',
+			// Same reason: the AI 分类 judgement (咨询/需求/bug) is written outside the sync, so the
+			// rule-recomputed requestKind above must never overwrite or blank it.
+			aiCategory: existingNote?.aiCategory ?? '',
 			firstResponderUsername: existingNote?.firstResponderUsername ?? '',
 			firstResponderName: existingNote?.firstResponderName ?? '',
 			cpfFirstReplyAt: existingNote?.cpfFirstReplyAt ?? '',

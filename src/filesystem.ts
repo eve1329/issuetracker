@@ -297,6 +297,12 @@ export default class Filesystem {
 				autoReplyCheckedAt: String(frontmatter.autoReplyCheckedAt ?? ''),
 				commentCount: toOptionalFiniteNumber(frontmatter.commentCount),
 				severity: String(frontmatter.severity ?? ''),
+				// Notes written before the AI severity channel existed have no aiSeverity key at
+				// all; the empty default keeps them readable instead of failing the ledger write.
+				aiSeverity: String(frontmatter.aiSeverity ?? ''),
+				// Same tolerance for the AI 分类 channel: a note written before it existed has no
+				// aiCategory key, and the empty default keeps the ledger falling back to the rules.
+				aiCategory: String(frontmatter.aiCategory ?? ''),
 				firstResponderUsername: String(frontmatter.firstResponderUsername ?? ''),
 				firstResponderName: String(frontmatter.firstResponderName ?? ''),
 				cpfFirstReplyAt: String(frontmatter.cpfFirstReplyAt ?? ''),

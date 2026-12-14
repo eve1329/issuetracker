@@ -132,4 +132,68 @@ referencesFull: "CPF-KMP-CMP/repo-a#81"
 			}),
 		]);
 	});
+
+	it('reads the AI severity and AI 分类 channels back and defaults both to empty strings', async () => {
+		const frontmatter = (iid: number, extra: string[]) => [
+			'---',
+			`id: ${200 + iid}`,
+			`iid: ${iid}`,
+			'title: "没有前缀的标题"',
+			'state: open',
+			'createdAt: 2026-07-01T09:00:00+08:00',
+			'updatedAt: 2026-07-01T09:00:00+08:00',
+			'webUrl: "https://gitcode.com/CPF-KMP-CMP/repo-a/issues/' + iid + '"',
+			'projectId: 1001',
+			'projectPath: "CPF-KMP-CMP/repo-a"',
+			'sourceScope: "project"',
+			'sourceRepo: "repo-a"',
+			...extra,
+			'labels: []',
+			'issueTypeRaw: ""',
+			'requestKind: unknown',
+			'requestKindMatchedBy: "none"',
+			'referencesFull: "CPF-KMP-CMP/repo-a#' + iid + '"',
+			'---',
+			'',
+		].join('\n');
+		const withAiFile = Object.assign(new TFile(), {
+			path: 'GitCode Issues/issues/CPF-KMP-CMP__repo-a__81.md',
+			name: 'CPF-KMP-CMP__repo-a__81.md',
+			basename: 'CPF-KMP-CMP__repo-a__81',
+			extension: 'md',
+		});
+		const withoutAiFile = Object.assign(new TFile(), {
+			path: 'GitCode Issues/issues/CPF-KMP-CMP__repo-a__82.md',
+			name: 'CPF-KMP-CMP__repo-a__82.md',
+			basename: 'CPF-KMP-CMP__repo-a__82',
+			extension: 'md',
+		});
+		const contents = new Map<string, string>([
+			[withAiFile.path, frontmatter(81, ['severity: ""', 'aiSeverity: "一般"', 'aiCategory: "bug"'])],
+			// A note written before the AI channel existed has neither the key nor a value.
+			[withoutAiFile.path, frontmatter(82, ['severity: "严重"'])],
+		]);
+		const issueFolder = Object.assign(new TFolder(), {
+			path: 'GitCode Issues/issues',
+			name: 'issues',
+			children: [withAiFile, withoutAiFile],
+		});
+		const vault = {
+			getAbstractFileByPath: jest.fn().mockReturnValue(issueFolder),
+			read: jest.fn((file: TFile) => Promise.resolve(contents.get(file.path) ?? '')),
+		} as any;
+
+		const notes = await new Filesystem(vault, makeSettings()).readIssueNotes();
+
+		expect(notes.map((note) => ({
+			iid: note.iid,
+			severity: note.severity,
+			aiSeverity: note.aiSeverity,
+			aiCategory: note.aiCategory,
+		})))
+			.toEqual([
+				{iid: 81, severity: '', aiSeverity: '一般', aiCategory: 'bug'},
+				{iid: 82, severity: '严重', aiSeverity: '', aiCategory: ''},
+			]);
+	});
 });

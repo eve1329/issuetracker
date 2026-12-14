@@ -1792,6 +1792,82 @@ describe('SyncService', () => {
 		);
 	});
 
+	it('keeps the AI severity in the note instead of re-deriving it from the Issue body', async () => {
+		const settings = makeSettings({repoList: ['repo-a']});
+		mockResolveRepoNames.mockResolvedValueOnce(['repo-a']);
+		// No 「### 严重程度」 section: the template value parses to '', which is exactly the case
+		// the AI channel exists to fill.
+		mockLoadRepoIssues.mockResolvedValueOnce([
+			makeIssue({description: '### 问题描述\n登录按钮点击无响应。'}),
+		]);
+		mockReadIssueNotes.mockResolvedValue([
+			makePersistedIssueNote({severity: '', aiSeverity: '一般'}),
+		]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// severity comes from the body every round; the AI value must survive that overwrite,
+		// otherwise it would be erased here before the ledger ever read it.
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({iid: 78, severity: '', aiSeverity: '一般'}),
+		], expect.any(Function));
+	});
+
+	it('records a template severity and still carries the AI severity beside it', async () => {
+		const settings = makeSettings({repoList: ['repo-a']});
+		mockResolveRepoNames.mockResolvedValueOnce(['repo-a']);
+		mockLoadRepoIssues.mockResolvedValueOnce([
+			makeIssue({description: '### 严重程度\n\n严重\n'}),
+		]);
+		mockReadIssueNotes.mockResolvedValue([
+			makePersistedIssueNote({severity: '', aiSeverity: '提示'}),
+		]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// Both are kept: the ledger prefers the template value, and the AI value stays available
+		// without the sync having to guess which one the template meant.
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({iid: 78, severity: '严重', aiSeverity: '提示'}),
+		], expect.any(Function));
+	});
+
+	it('keeps the AI 分类 in the note instead of letting the rules recompute it', async () => {
+		const settings = makeSettings({repoList: ['repo-a']});
+		mockResolveRepoNames.mockResolvedValueOnce(['repo-a']);
+		// The title matches no rule, so this round's rules say "unknown" — exactly the case the
+		// AI 分类 channel exists to answer.
+		mockLoadRepoIssues.mockResolvedValueOnce([
+			makeIssue({title: '登录按钮点击无响应'}),
+		]);
+		mockReadIssueNotes.mockResolvedValue([
+			makePersistedIssueNote({requestKind: 'unknown', requestKindMatchedBy: 'none', aiCategory: 'bug'}),
+		]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// requestKind comes from the rules every round; the AI 分类 must survive that overwrite,
+		// otherwise it would be erased here before the ledger ever read it.
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({iid: 78, aiCategory: 'bug'}),
+		], expect.any(Function));
+	});
+
+	it('writes an empty AI 分类 for a note that never carried one', async () => {
+		const settings = makeSettings({repoList: ['repo-a']});
+		mockResolveRepoNames.mockResolvedValueOnce(['repo-a']);
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({title: '[BUG] 登录失败'})]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote({requestKind: 'bug'})]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// No AI value means the ledger keeps using the rule-derived 分类, so the note states that
+		// emptiness explicitly instead of omitting the key on some notes and not others.
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({iid: 78, requestKind: 'bug', aiCategory: ''}),
+		], expect.any(Function));
+	});
+
 	it('backfills missing daily reports after the last successful sync date', async () => {
 		jest.setSystemTime(new Date('2026-06-22T12:00:00.000Z'));
 		const settings = makeSettings({repoList: ['docs']});

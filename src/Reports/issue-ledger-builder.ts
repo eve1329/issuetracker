@@ -280,8 +280,12 @@ function buildRow(
 		state: issue.state,
 		creator: formatPersonCell(authorUsername, resolveNameCell(directoryName, issue.authorName)),
 		personnelType,
-		category: formatCategory(issue.requestKind, personnelType),
-		severity: (issue.severity ?? '').trim(),
+		// 分类这一列反过来：AI 值优先（用户 2026-12-14：这一行也要用 AI 分类），规则值只在没有 AI 值
+		// 时兜底。列名、位置与表头都不变，AI 值只是填同一格（I 列），所以下游 XLSX 映射无需改动。
+		category: (issue.aiCategory ?? '').trim() || formatCategory(issue.requestKind, personnelType),
+		// 模板值优先，模板为空时用 AI 判断值补齐（用户 2026-12-14：直接补进原列）。列名、位置与
+		// 表头都不变，AI 值只是填同一格（J 列），所以下游 XLSX 映射无需改动。
+		severity: (issue.severity ?? '').trim() || (issue.aiSeverity ?? '').trim(),
 		createdAt: formatOptionalCreatedAt(issue.createdAt),
 		firstResponder: formatFirstResponderCell(issue, directory, timelineScanned),
 		firstResponseDuration: formatFirstResponseDuration(issue),
@@ -556,10 +560,11 @@ function formatDurationMs(durationMs: number) {
 }
 
 /**
- * 分类（咨询/需求/bug）。用户 2026-12-14 给出「咨询」的定义：外部咨询单——既不是需求、也不是框架库
- * 自身 bug 的单子。落到可执行口径：标题前缀/关键词/标签已经判成 bug 或 需求 的保持原判（判成 bug 的
- * 默认按框架库自身 bug 处理）；**未识别**的单子里，外部（外部伙伴 / 卓易）判为「咨询」，内部仍留空——
+ * 分类（咨询/需求/bug）的**规则兜底**。用户 2026-12-14 给出「咨询」的定义：外部咨询单——既不是需求、
+ * 也不是框架库自身 bug 的单子。落到可执行口径：标题前缀/关键词/标签已经判成 bug 或 需求 的保持原判（判成
+ * bug 的默认按框架库自身 bug 处理）；**未识别**的单子里，外部（外部伙伴 / 卓易）判为「咨询」，内部仍留空——
  * 内部单没有「外部咨询」这层含义，留空比硬塞一个分类诚实。
+ * 同一天用户要求这一列改由 AI 判定，所以这里只在 note 没有 `aiCategory` 时兜底。
  */
 function formatCategory(requestKind: NormalizedIssueNote['requestKind'], personnelType: string) {
 	switch (requestKind) {

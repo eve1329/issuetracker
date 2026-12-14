@@ -562,6 +562,76 @@ describe('buildIssueLedger 分类 and 严重级别', () => {
 		expect(result.rows.map((row) => row.category)).toEqual(['bug', '需求', '咨询', '']);
 	});
 
+	it('prefers the AI 分类 over the rule value (AI bug beats a rule-derived 需求)', () => {
+		const result = buildIssueLedger(
+			[
+				// 用户 2026-12-14：这一列改由 AI 判定，所以 AI 值优先，规则值只在没有 AI 值时兜底。
+				makeIssue({
+					iid: 1,
+					requestKind: 'requirement',
+					aiCategory: 'bug',
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/1',
+				}),
+				makeIssue({
+					iid: 2,
+					requestKind: 'bug',
+					aiCategory: '需求',
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/2',
+				}),
+				makeIssue({
+					iid: 3,
+					requestKind: 'unknown',
+					aiCategory: '咨询',
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/3',
+				}),
+				// 内部未识别按规则本应留空，AI 判出来就填上——这正是这一列要 AI 的原因。
+				makeIssue({
+					iid: 4,
+					requestKind: 'unknown',
+					aiCategory: '  需求 ',
+					authorUsername: 'dev_a',
+					authorName: '开发甲',
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/4',
+				}),
+			],
+			{internalMemberDirectory: {dev_a: '开发甲'}, internalUserWhitelist: []},
+			null,
+		);
+
+		expect(result.rows.map((row) => row.category)).toEqual(['bug', '需求', '咨询', '需求']);
+	});
+
+	it('falls back to the rule value when the Issue carries no AI 分类', () => {
+		const result = buildIssueLedger(
+			[
+				// 空串与全空白都算「没有 AI 值」。
+				makeIssue({iid: 1, requestKind: 'bug', aiCategory: '', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/1'}),
+				makeIssue({iid: 2, requestKind: 'requirement', aiCategory: '   ', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/2'}),
+				makeIssue({iid: 3, requestKind: 'unknown', aiCategory: '', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/3'}),
+				makeIssue({
+					iid: 4,
+					requestKind: 'unknown',
+					aiCategory: '   ',
+					authorUsername: 'dev_a',
+					authorName: '开发甲',
+					webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/4',
+				}),
+			],
+			{internalMemberDirectory: {dev_a: '开发甲'}, internalUserWhitelist: []},
+			null,
+		);
+
+		// 与加 AI 通道之前完全一致：bug / 需求 / 外部未识别咨询 / 内部未识别留空。
+		expect(result.rows.map((row) => row.category)).toEqual(['bug', '需求', '咨询', '']);
+	});
+
+	it('keeps the 分类 column name and position unchanged when the AI value fills it', () => {
+		// The AI value fills the existing I column; no column is added, moved or renamed, so the
+		// XLSX column mapping pinned by the sync prompt stays valid.
+		expect(ISSUE_LEDGER_HEADERS).toHaveLength(24);
+		expect(ISSUE_LEDGER_HEADERS[8]).toBe('分类（咨询/需求/bug）');
+	});
+
 	it('copies the parsed severity and leaves it blank when the Issue body had none', () => {
 		const result = buildIssueLedger(
 			[
@@ -573,6 +643,29 @@ describe('buildIssueLedger 分类 and 严重级别', () => {
 		);
 
 		expect(result.rows.map((row) => row.severity)).toEqual(['致命', '']);
+	});
+
+	it('fills the 严重级别 column with the AI value when the template section is absent', () => {
+		const result = buildIssueLedger(
+			[
+				// 模板值优先：AI 值只在模板为空时补齐（用户 2026-12-14：直接补进原列）。
+				makeIssue({iid: 1, severity: '致命', aiSeverity: '提示', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/1'}),
+				makeIssue({iid: 2, severity: '', aiSeverity: '一般', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/2'}),
+				makeIssue({iid: 3, severity: '  ', aiSeverity: ' 严重 ', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/3'}),
+				makeIssue({iid: 4, severity: '', aiSeverity: '', webUrl: 'https://gitcode.com/CPF-KMP-CMP/repo-a/issues/4'}),
+			],
+			{},
+			null,
+		);
+
+		expect(result.rows.map((row) => row.severity)).toEqual(['致命', '一般', '严重', '']);
+	});
+
+	it('keeps the 严重级别 column name and position unchanged when the AI value fills it', () => {
+		// The AI value fills the existing J column; no column is added, moved or renamed, so the
+		// XLSX column mapping pinned by the sync prompt stays valid.
+		expect(ISSUE_LEDGER_HEADERS).toHaveLength(24);
+		expect(ISSUE_LEDGER_HEADERS[9]).toBe('严重级别（致命/严重/一般/提示）');
 	});
 });
 

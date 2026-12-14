@@ -36,6 +36,19 @@ export interface NormalizedIssueNote {
 	commentCount?: number;
 	/** 致命 / 严重 / 一般 / 提示 parsed from the Issue body's 严重程度 section; '' when absent. */
 	severity?: string;
+	/**
+	 * 致命 / 严重 / 一般 / 提示 judged by AI for Issues filed without the 严重程度 template
+	 * section (用户 2026-12-14: 直接补进原列); '' when no AI value exists. Kept apart from
+	 * `severity` because every sync overwrites `severity` with the freshly parsed body value,
+	 * so an AI value stored there would be erased on the next scan.
+	 */
+	aiSeverity?: string;
+	/**
+	 * 咨询 / 需求 / bug judged by AI for the 分类 column (用户 2026-12-14: 这一行也要用 AI 分类);
+	 * '' when no AI value exists. Kept apart from `requestKind` because the rule classifier
+	 * re-derives that field on every sync and would erase an AI judgement stored there.
+	 */
+	aiCategory?: string;
 	/** First human responder (never the asker, never the bot). */
 	firstResponderUsername?: string;
 	firstResponderName?: string;
@@ -94,6 +107,8 @@ export function buildIssueNoteMarkdown(issue: NormalizedIssueNote): string {
 		// blank instead of asserting that an Issue has no comments.
 		`commentCount: ${Number.isFinite(issue.commentCount) ? issue.commentCount : 'null'}`,
 		`severity: ${quoteYamlString(issue.severity ?? '')}`,
+		`aiSeverity: ${quoteYamlString(issue.aiSeverity ?? '')}`,
+		`aiCategory: ${quoteYamlString(issue.aiCategory ?? '')}`,
 		`firstResponderUsername: ${quoteYamlString(issue.firstResponderUsername ?? '')}`,
 		`firstResponderName: ${quoteYamlString(issue.firstResponderName ?? '')}`,
 		`cpfFirstReplyAt: ${quoteYamlString(issue.cpfFirstReplyAt ?? '')}`,

@@ -197,4 +197,49 @@ describe('buildIssueNoteMarkdown', () => {
 		expect(markdown).toContain('commentCount: null');
 		expect(markdown).toContain('partnerStayMs: 0');
 	});
+
+	it('renders the AI severity channel next to severity, even when the template value is empty', () => {
+		const markdown = buildIssueNoteMarkdown({
+			severity: '',
+			aiSeverity: '一般',
+			labels: [],
+		} as unknown as NormalizedIssueNote);
+
+		// The AI value rides its own key: the next sync overwrites `severity` from the body, so
+		// storing it there would erase it before the ledger ever read it.
+		expect(markdown).toContain('severity: ""');
+		expect(markdown).toContain('aiSeverity: "一般"');
+		expect(markdown).toContain('severity: ""\naiSeverity: "一般"');
+	});
+
+	it('renders an empty aiSeverity for notes written before the field existed', () => {
+		const markdown = buildIssueNoteMarkdown({
+			severity: '严重',
+			labels: [],
+		} as unknown as NormalizedIssueNote);
+
+		expect(markdown).toContain('aiSeverity: ""');
+	});
+
+	it('renders the AI 分类 channel next to aiSeverity, so the rules keep their own field', () => {
+		const markdown = buildIssueNoteMarkdown({
+			requestKind: 'requirement',
+			aiCategory: 'bug',
+			labels: [],
+		} as unknown as NormalizedIssueNote);
+
+		// The AI 分类 rides its own key: every sync re-derives `requestKind` from the rules, so a
+		// judgement stored there would be erased before the ledger ever read it.
+		expect(markdown).toContain('requestKind: requirement');
+		expect(markdown).toContain('aiCategory: "bug"');
+	});
+
+	it('renders an empty aiCategory for notes written before the field existed', () => {
+		const markdown = buildIssueNoteMarkdown({
+			requestKind: 'bug',
+			labels: [],
+		} as unknown as NormalizedIssueNote);
+
+		expect(markdown).toContain('aiCategory: ""');
+	});
 });
