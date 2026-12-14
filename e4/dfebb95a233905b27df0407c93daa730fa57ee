@@ -1,0 +1,14 @@
+CHANGELOG.md
+  h_4736c9da8bbf07 5,7-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "e4dfebb95a233905b27df0407c93daa730fa57ee",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
