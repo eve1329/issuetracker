@@ -1,0 +1,20 @@
+CHANGELOG.md
+  h_4736c9da8bbf07 5-8
+manifest.json
+  h_4736c9da8bbf07 4
+package.json
+  h_4736c9da8bbf07 3
+versions.json
+  h_4736c9da8bbf07 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "14bb33059ccb84781355dbd1779e0ab60b13587a",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
