@@ -2,6 +2,10 @@
 
 All notable changes to this local IssueTracker fork are documented in this file.
 
+## 0.2.30 - 2026-12-14
+
+- 台账产出改为**工作表 2 的 29 列**（用户 2026-12-14）：每轮同步写 `reports/issue-ledger-ws2.xlsx`（A 社区 … AC 最后更新时间；创建时间-数据化 / 创建时间-月-数据化 / 关闭时间-数据化 三列恒空；首次响应拆成「时间戳 + 时长」两列；新增「伙伴最后停留时长是否大于 14 天」）；**不再产出 24 列的 `issue-ledger.xlsx`**（生成器保留，新表复用它的行数据与序号）。旧版 18 列 `issue-ledger-legacy.xlsx` 不变。写表失败只记 warning，不把整轮同步判 degraded。
+
 ## 0.2.29 - 2026-12-14
 
 - 分类列新增 **AI 判定通道**（用户 2026-12-14：「分类（咨询/需求/bug）这行也要给我分类用 ai」）：note 增加 `aiCategory` 字段并由同步保留；台账「分类」列取「**AI 值优先，规则值兜底**」（与严重级别相反——严重级别是模板值优先）。仓库内不含 AI 推理代码，AI 值由外部判定环节写入 note。
