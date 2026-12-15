@@ -1266,6 +1266,91 @@ describe('SyncService', () => {
 		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
 	});
 
+	/**
+	 * 一个「什么都变了、什么都扫过了」的 issue：所有增量门槛同时关闭。增量模式下它不该被扫，
+	 * 全量模式下它必须被扫 —— 这正是同步范围开关的意义。
+	 */
+	function makeSettledIssueNote(iid: number): NormalizedIssueNote {
+		return makePersistedIssueNote({
+			iid,
+			state: 'opened',
+			firstResponseAt: '2026-06-17T10:30:00+08:00',
+			firstResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			lastResponseAt: '2026-06-17T10:30:00+08:00',
+			lastResponseCheckedAt: '2026-06-17T11:00:00.000Z',
+			firstAutoReplyAt: '',
+			autoReplyCheckedAt: '2026-06-17T11:00:00.000Z',
+			timelineCheckedAt: '2026-06-17T11:00:00.000Z',
+		});
+	}
+
+	it('skips every settled Issue under the incremental scope', async () => {
+		const settings = makeSettings({generateDailyReports: false, syncScope: 'incremental'});
+		mockReadIssueNotes.mockResolvedValue([
+			makeSettledIssueNote(78),
+			makeSettledIssueNote(79),
+			makeSettledIssueNote(80),
+		]);
+		mockLoadRepoIssues.mockResolvedValueOnce([
+			makeIssue({id: 78, iid: 78}),
+			makeIssue({id: 79, iid: 79}),
+			// A closed Issue steals no scan either: 超期 and 机器人回复 never apply to it.
+			makeIssue({id: 80, iid: 80, state: 'closed'}),
+		]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// updated_at is older than every recorded check, so no gate opens.
+		expect(mockLoadIssueTimeline).not.toHaveBeenCalled();
+	});
+
+	it('re-scans every Issue under the full scope, ignoring the change and staleness gates', async () => {
+		const settings = makeSettings({generateDailyReports: false, syncScope: 'full'});
+		const onProgress = jest.fn();
+		mockReadIssueNotes.mockResolvedValue([
+			makeSettledIssueNote(78),
+			makeSettledIssueNote(79),
+			makeSettledIssueNote(80),
+		]);
+		mockLoadRepoIssues.mockResolvedValueOnce([
+			makeIssue({id: 78, iid: 78}),
+			makeIssue({id: 79, iid: 79}),
+			// 全量连「closed 不重扫」也放开：所有 issue 都重扫一遍。
+			makeIssue({id: 80, iid: 80, state: 'closed'}),
+		]);
+
+		await new SyncService(mockApp, settings, onProgress).run();
+
+		expect(mockLoadIssueTimeline).toHaveBeenCalledTimes(3);
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 78, 'partner_a', expect.any(Function));
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 79, 'partner_a', expect.any(Function));
+		expect(mockLoadIssueTimeline).toHaveBeenCalledWith('repo-a', 80, 'partner_a', expect.any(Function));
+		// 进度文案沿用既有格式，全量时总数就是全部 issue 数。
+		const scanMessages = onProgress.mock.calls
+			.map(([progress]) => progress.message)
+			.filter((message): message is string => typeof message === 'string' && message.startsWith('正在补充回复时间'));
+		expect(scanMessages[0]).toBe('正在补充回复时间（0/3 条）');
+		expect(scanMessages[scanMessages.length - 1]).toBe('正在补充回复时间（3/3 条）');
+		// 每条的 timelineCheckedAt 都被推进到本轮同步时间。
+		expect(mockWriteIssueNotes).toHaveBeenCalledWith([
+			expect.objectContaining({iid: 78, timelineCheckedAt: '2026-06-17T12:00:00.000Z'}),
+			expect.objectContaining({iid: 79, timelineCheckedAt: '2026-06-17T12:00:00.000Z'}),
+			expect.objectContaining({iid: 80, timelineCheckedAt: '2026-06-17T12:00:00.000Z'}),
+		], expect.any(Function));
+	});
+
+	it('still applies the ledger start month under the full scope', async () => {
+		// 全量只放开「有新动态 / 超 7 天 / 已扫过」这三个门槛；台账开始月份是台账口径，不放开。
+		const settings = makeSettings({generateDailyReports: false, syncScope: 'full', issueLedgerStartMonth: '2026-07'});
+		mockReadIssueNotes.mockResolvedValue([makeSettledIssueNote(78)]);
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'opened'})]);
+
+		await new SyncService(mockApp, settings).run();
+
+		// The fixture Issue was created 2026-06-17, before the 2026-07 start month.
+		expect(mockLoadIssueTimeline).not.toHaveBeenCalled();
+	});
+
 	it('indexes pull requests for a stale repo cache and links them onto the note', async () => {
 		const settings = makeSettings({generateDailyReports: false});
 		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue({state: 'closed'})]);
@@ -2618,6 +2703,69 @@ describe('SyncService', () => {
 		expect(ws2Text).toContain('<c r="M2" s="3" t="inlineStr"><is><t></t></is></c>');
 		expect(ws2Text).toContain('<c r="N2" s="3" t="inlineStr"><is><t></t></is></c>');
 		expect(ws2Text).toContain('<c r="Y2" s="3" t="inlineStr"><is><t></t></is></c>');
+	});
+
+	it('writes only the 工作表2 ledger when ledgerOutputs is ws2', async () => {
+		// 用户 2026-12-14「可以只同步新或者旧表」：关掉旧表就完全不碰它。
+		const settings = makeSettings({generateDailyReports: false, ledgerOutputs: 'ws2'});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
+
+		await new SyncService(mockApp, settings).run();
+
+		const writtenPaths = mockWriteBinary.mock.calls.map(([path]) => path as string);
+		expect(writtenPaths).toEqual(['GitCode Issues/reports/issue-ledger-ws2.xlsx']);
+		expect(writtenPaths).not.toContain('GitCode Issues/reports/issue-ledger-legacy.xlsx');
+		// 没写的那份不算失败：状态照常推进，也不留一条 legacy warning。
+		const syncStateCalls = writeJsonCallsFor('GitCode Issues/meta/sync-state.json');
+		const lastState = syncStateCalls[syncStateCalls.length - 1][1] as Record<string, unknown>;
+		expect(lastState.syncStatus).toBe('success');
+		expect(lastState.warningMessages).toEqual([]);
+		expect(mockWriteJson).toHaveBeenCalledWith(
+			'GitCode Issues/meta/issue-ledger-state.json',
+			expect.objectContaining({nextSerial: 2}),
+		);
+	});
+
+	it('writes only the legacy 18-column ledger when ledgerOutputs is legacy', async () => {
+		const settings = makeSettings({generateDailyReports: false, ledgerOutputs: 'legacy'});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
+
+		await new SyncService(mockApp, settings).run();
+
+		const writtenPaths = mockWriteBinary.mock.calls.map(([path]) => path as string);
+		expect(writtenPaths).toEqual(['GitCode Issues/reports/issue-ledger-legacy.xlsx']);
+		const legacyText = new TextDecoder().decode(mockWriteBinary.mock.calls[0][1] as Uint8Array);
+		expect(legacyText).toContain('<sheet name="工作表1"');
+		const syncStateCalls = writeJsonCallsFor('GitCode Issues/meta/sync-state.json');
+		const lastState = syncStateCalls[syncStateCalls.length - 1][1] as Record<string, unknown>;
+		expect(lastState.syncStatus).toBe('success');
+		expect(lastState.warningMessages).toEqual([]);
+	});
+
+	it('does not report a failure for a ledger it was configured not to write', async () => {
+		// 只写新表时旧表根本没被调用：即使写入层对旧表会抛错，也不该冒出 legacy warning。
+		const settings = makeSettings({generateDailyReports: false, ledgerOutputs: 'ws2'});
+		mockLoadRepoIssues.mockResolvedValueOnce([makeIssue()]);
+		mockReadIssueNotes.mockResolvedValue([makePersistedIssueNote()]);
+		mockWriteBinary.mockImplementation(async (path: string) => {
+			if (path === 'GitCode Issues/reports/issue-ledger-legacy.xlsx') {
+				throw new Error('legacy store unavailable');
+			}
+		});
+
+		await new SyncService(mockApp, settings).run();
+
+		expect(mockWriteBinary).toHaveBeenCalledWith(
+			'GitCode Issues/reports/issue-ledger-ws2.xlsx',
+			expect.any(Uint8Array),
+		);
+		const syncStateCalls = writeJsonCallsFor('GitCode Issues/meta/sync-state.json');
+		const lastState = syncStateCalls[syncStateCalls.length - 1][1] as Record<string, unknown>;
+		expect(lastState.warningMessages).not.toEqual(expect.arrayContaining([
+			expect.stringContaining('legacy issue ledger'),
+		]));
 	});
 
 	it('only warns when the legacy ledger write fails, leaving sync and the 工作表2 ledger intact', async () => {

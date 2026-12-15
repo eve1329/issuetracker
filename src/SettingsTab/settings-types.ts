@@ -3,6 +3,10 @@ export type GitlabRefreshInterval = "15" | "30" | "45" |"60" | "120" | "off";
 export type RequestKind = 'bug' | 'requirement' | 'unknown';
 export type UiLanguage = 'en' | 'zh-CN';
 export type SupportedGitHost = 'gitcode' | 'gitlab' | 'github' | 'gitee' | 'unknown';
+/** Which Excel ledgers a sync writes: both, only the 29-column 工作表2, or only the legacy 18-column one. */
+export type LedgerOutputs = 'both' | 'ws2' | 'legacy';
+/** 'incremental' keeps the per-Issue change/staleness gates; 'full' re-scans every Issue's comment timeline. */
+export type SyncScope = 'incremental' | 'full';
 
 export interface ClassificationRules {
 	titlePrefixes: Record<string, Exclude<RequestKind, 'unknown'>>;
@@ -28,6 +32,10 @@ export interface GitlabIssuesSettings {
 	partnerMemberDirectory: Record<string, string>;
 	issueLedgerStartMonth: string;
 	issueOverdueDays: number;
+	/** Which ledger workbooks a sync writes (user directive 2026-12-14). */
+	ledgerOutputs: LedgerOutputs;
+	/** How much of the comment timeline a sync re-reads (user directive 2026-12-14). */
+	syncScope: SyncScope;
 	classificationRules: ClassificationRules;
 	templateFile: string;
 	outputDir: string;
@@ -90,7 +98,7 @@ export interface SettingInput extends Setting {
 	inputType?: 'text' | 'textarea' | 'password' | 'number';
 }
 export interface DropdownInputs extends Setting {
-	value: keyof Pick<GitlabIssuesSettings, "gitlabIssuesLevel" | "intervalOfRefresh">
+	value: keyof Pick<GitlabIssuesSettings, "gitlabIssuesLevel" | "intervalOfRefresh" | "ledgerOutputs" | "syncScope">
 	options: Record<string, string>
 }
 export interface SettingCheckboxInput extends Omit<Setting, "description"> {

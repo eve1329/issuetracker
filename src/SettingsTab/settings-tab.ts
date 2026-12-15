@@ -1,7 +1,7 @@
 import {App, normalizePath, PluginSettingTab, Setting} from "obsidian";
 import GitlabIssuesPlugin from "../main";
 import {detectGitHost, getSettingsUi} from "./settings";
-import {GitlabIssuesLevel, GitlabRefreshInterval} from "./settings-types";
+import {GitlabIssuesLevel, GitlabRefreshInterval, LedgerOutputs, SyncScope} from "./settings-types";
 
 
 export class GitlabIssuesSettingTab extends PluginSettingTab {
@@ -138,11 +138,15 @@ export class GitlabIssuesSettingTab extends PluginSettingTab {
 					.addOptions(dropwdown.options)
 					.setValue(this.plugin.settings[currentValue])
 					.onChange(async (value) => {
-						if (currentValue === 'gitlabIssuesLevel') {
-							this.plugin.settings[currentValue] = value as GitlabIssuesLevel;
-						} else {
-							this.plugin.settings[currentValue] = value as GitlabRefreshInterval;
+						if (currentValue === 'intervalOfRefresh') {
+							this.plugin.settings.intervalOfRefresh = value as GitlabRefreshInterval;
 							this.plugin.scheduleAutomaticRefresh();
+						} else if (currentValue === 'gitlabIssuesLevel') {
+							this.plugin.settings.gitlabIssuesLevel = value as GitlabIssuesLevel;
+						} else if (currentValue === 'ledgerOutputs') {
+							this.plugin.settings.ledgerOutputs = value as LedgerOutputs;
+						} else {
+							this.plugin.settings.syncScope = value as SyncScope;
 						}
 						await this.plugin.saveSettings();
 						this.display();

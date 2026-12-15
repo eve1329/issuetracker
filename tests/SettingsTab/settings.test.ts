@@ -28,6 +28,8 @@ describe('DEFAULT_SETTINGS', () => {
 			partnerMemberDirectory: {},
 			issueLedgerStartMonth: '',
 			issueOverdueDays: 14,
+			ledgerOutputs: 'both',
+			syncScope: 'incremental',
 			classificationRules: {
 				titlePrefixes: {
 					'[BUG]': 'bug',
@@ -263,6 +265,80 @@ describe('settings', () => {
 		expect(normalizeSettings({issueLedgerStartMonth: '2026-05'}).issueLedgerStartMonth).toBe('2026-05');
 		expect(normalizeSettings({issueLedgerStartMonth: '2026-5'}).issueLedgerStartMonth).toBe('');
 		expect(normalizeSettings({issueLedgerStartMonth: '2026-13'}).issueLedgerStartMonth).toBe('');
+	});
+
+	it('defaults the ledger output and sync scope switches', () => {
+		// 用户 2026-12-14：默认保持既有行为 —— 两份台账都写、只做增量扫描。
+		expect(DEFAULT_SETTINGS.ledgerOutputs).toBe('both');
+		expect(DEFAULT_SETTINGS.syncScope).toBe('incremental');
+		expect(normalizeSettings({}).ledgerOutputs).toBe('both');
+		expect(normalizeSettings({}).syncScope).toBe('incremental');
+	});
+
+	it('accepts every allowed ledger output and sync scope value', () => {
+		expect(normalizeSettings({ledgerOutputs: 'both'}).ledgerOutputs).toBe('both');
+		expect(normalizeSettings({ledgerOutputs: 'ws2'}).ledgerOutputs).toBe('ws2');
+		expect(normalizeSettings({ledgerOutputs: 'legacy'}).ledgerOutputs).toBe('legacy');
+		expect(normalizeSettings({syncScope: 'incremental'}).syncScope).toBe('incremental');
+		expect(normalizeSettings({syncScope: 'full'}).syncScope).toBe('full');
+	});
+
+	it('falls back to the defaults instead of throwing for an unknown ledger output or sync scope', () => {
+		// A stale or hand-edited settings.json must never be able to break every sync.
+		expect(normalizeSettings({ledgerOutputs: 'ws1'} as never).ledgerOutputs).toBe('both');
+		expect(normalizeSettings({ledgerOutputs: ''} as never).ledgerOutputs).toBe('both');
+		expect(normalizeSettings({ledgerOutputs: null} as never).ledgerOutputs).toBe('both');
+		expect(normalizeSettings({ledgerOutputs: 29} as never).ledgerOutputs).toBe('both');
+		expect(normalizeSettings({syncScope: 'weekly'} as never).syncScope).toBe('incremental');
+		expect(normalizeSettings({syncScope: ''} as never).syncScope).toBe('incremental');
+		expect(normalizeSettings({syncScope: true} as never).syncScope).toBe('incremental');
+	});
+
+	it('exposes the ledger output switch in both languages', () => {
+		expect(getSettingsUi('en').dropdowns).toContainEqual({
+			title: 'Ledger Output',
+			description: 'Which Excel ledgers a sync writes: both, only 工作表2 (29 columns), or only the legacy 18-column ledger.',
+			options: {
+				both: 'Both workbooks',
+				ws2: 'Only 工作表2 (29 columns)',
+				legacy: 'Only the legacy ledger (18 columns)',
+			},
+			value: 'ledgerOutputs',
+		});
+		expect(getSettingsUi('zh-CN').dropdowns).toContainEqual({
+			title: '台账产出',
+			description: '每轮同步写哪几份 Excel 台账：两份都写、只写工作表2（29 列），或只写旧版 18 列台账。',
+			options: {
+				both: '两份都写',
+				ws2: '只写新表（工作表2 · 29 列）',
+				legacy: '只写旧表（18 列）',
+			},
+			value: 'ledgerOutputs',
+		});
+	});
+
+	it('exposes the sync scope switch in both languages and warns that full is slow', () => {
+		expect(getSettingsUi('en').dropdowns).toContainEqual({
+			title: 'Sync Scope',
+			description: 'Incremental only re-reads the comment timeline of Issues that changed or went stale. Full re-scans every Issue instead and is very slow: roughly 40 minutes with two tokens.',
+			options: {
+				incremental: 'Incremental (only changed Issues)',
+				full: 'Full (re-scan every Issue comment timeline)',
+			},
+			value: 'syncScope',
+		});
+		const zhSyncScope = getSettingsUi('zh-CN').dropdowns.find((dropdown) => dropdown.value === 'syncScope');
+		expect(zhSyncScope).toEqual({
+			title: '同步范围',
+			description: '「增量」只重扫有变化或已过期的 issue 的评论时间线；「全量」强制把所有 issue 的评论时间线重扫一遍，非常慢 —— 两个令牌约 40 分钟。',
+			options: {
+				incremental: '增量（只处理有变化的）',
+				full: '全量（重扫所有 issue 的评论时间线）',
+			},
+			value: 'syncScope',
+		});
+		// 全量很慢这件事必须写在设置项说明里（用户 2026-12-14 明确要求）。
+		expect(zhSyncScope?.description ?? '').toContain('约 40 分钟');
 	});
 
 	it('deep-merges classification rules so saved overrides keep new default keyword rules', () => {
@@ -554,6 +630,25 @@ describe('settings', () => {
 				description: 'Compatibility mode for the original single-endpoint importer.',
 				options: { personal: 'Personal', project: 'Project', group: 'Group' },
 				value: 'gitlabIssuesLevel',
+			},
+			{
+				title: 'Ledger Output',
+				description: 'Which Excel ledgers a sync writes: both, only 工作表2 (29 columns), or only the legacy 18-column ledger.',
+				options: {
+					both: 'Both workbooks',
+					ws2: 'Only 工作表2 (29 columns)',
+					legacy: 'Only the legacy ledger (18 columns)',
+				},
+				value: 'ledgerOutputs',
+			},
+			{
+				title: 'Sync Scope',
+				description: 'Incremental only re-reads the comment timeline of Issues that changed or went stale. Full re-scans every Issue instead and is very slow: roughly 40 minutes with two tokens.',
+				options: {
+					incremental: 'Incremental (only changed Issues)',
+					full: 'Full (re-scan every Issue comment timeline)',
+				},
+				value: 'syncScope',
 			},
 		];
 

@@ -396,30 +396,36 @@ export default class SyncService {
 			// 线上「工作表 2」29 列台账（用户 2026-12-14：改成按线上当前表头出这份，24 列的
 			// issue-ledger.xlsx「这版本可以不需要了」）。与旧版 18 列台账同级、单独 try/catch：
 			// 写不出来只记一条 warning，既不拦掉后面的状态推进，也不把整轮同步判成 degraded。
-			try {
-				await this.fs.writeBinary(
-					`${this.settings.reportsFolder}/issue-ledger-ws2.xlsx`,
-					buildIssueLedgerWs2Xlsx(buildIssueLedgerWs2(persistedNotes, ledgerSettings, previousLedgerState)),
-				);
-			} catch (ws2Error) {
-				const message = `Failed to write ws2 issue ledger: ${this.getErrorMessage(ws2Error)}`;
-				warningMessages.push(message);
-				logger(message);
+			// 台账产出开关（用户 2026-12-14「可以只同步新或者旧表」）：被关掉的那份既不写入、
+			// 也不进 warning —— 它没失败，只是这轮不产出。
+			if (this.settings.ledgerOutputs !== 'legacy') {
+				try {
+					await this.fs.writeBinary(
+						`${this.settings.reportsFolder}/issue-ledger-ws2.xlsx`,
+						buildIssueLedgerWs2Xlsx(buildIssueLedgerWs2(persistedNotes, ledgerSettings, previousLedgerState)),
+					);
+				} catch (ws2Error) {
+					const message = `Failed to write ws2 issue ledger: ${this.getErrorMessage(ws2Error)}`;
+					warningMessages.push(message);
+					logger(message);
+				}
 			}
 			// 旧版 18 列台账（用户 2026-12-14：与新版并行输出，对标线上腾讯文档「工作表1」）。它单独
 			// try/catch：这张表是线上手工表的镜像，写不出来只记一条 warning —— 既不影响刚写完的
 			// 工作表2 台账，也不把整轮同步判成 degraded。
-			try {
-				await this.fs.writeBinary(
-					`${this.settings.reportsFolder}/issue-ledger-legacy.xlsx`,
-					buildLegacyIssueLedgerXlsx(
-						buildLegacyIssueLedger(persistedNotes, ledgerSettings, previousLedgerState),
-					),
-				);
-			} catch (legacyError) {
-				const message = `Failed to write legacy issue ledger: ${this.getErrorMessage(legacyError)}`;
-				warningMessages.push(message);
-				logger(message);
+			if (this.settings.ledgerOutputs !== 'ws2') {
+				try {
+					await this.fs.writeBinary(
+						`${this.settings.reportsFolder}/issue-ledger-legacy.xlsx`,
+						buildLegacyIssueLedgerXlsx(
+							buildLegacyIssueLedger(persistedNotes, ledgerSettings, previousLedgerState),
+						),
+					);
+				} catch (legacyError) {
+					const message = `Failed to write legacy issue ledger: ${this.getErrorMessage(legacyError)}`;
+					warningMessages.push(message);
+					logger(message);
+				}
 			}
 			ledgerWriteStage = 'final-state';
 			await this.fs.writeJson(`${this.settings.metaFolder}/issue-ledger-state.json`, ledger.serialState);
@@ -671,6 +677,13 @@ export default class SyncService {
 	) {
 		if (!isOnOrAfterStartMonth(note, startMonth)) {
 			return false;
+		}
+
+		// 同步范围开关（用户 2026-12-14「然后并且可以增量或者全量的弄」）：全量把每个 issue 都当
+		// 候选，即忽略「有新动态 / 超 7 天未扫 / 已有 timelineCheckedAt」这些增量门槛，强制把评论
+		// 时间线重扫一遍。它只管这一段 —— PR 关联预算、成员拉取、issue 列表拉取都不受影响。
+		if (this.settings.syncScope === 'full') {
+			return true;
 		}
 
 		return this.shouldLoadFirstResponse(note, existingNote, previouslyTrackedIssueKeys, nowMs)

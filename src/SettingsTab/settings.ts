@@ -1,4 +1,4 @@
-import {GitlabIssuesSettings, SettingsTab, SupportedGitHost, UiLanguage} from "./settings-types";
+import {GitlabIssuesSettings, LedgerOutputs, SettingsTab, SupportedGitHost, SyncScope, UiLanguage} from "./settings-types";
 import {
 	DEFAULT_INTERNAL_ISSUE_AUTO_REPLY_DELAY_HOURS,
 	DEFAULT_INTERNAL_ISSUE_AUTO_REPLY_TEMPLATE,
@@ -104,6 +104,8 @@ export const DEFAULT_SETTINGS: GitlabIssuesSettings = {
 	partnerMemberDirectory: {},
 	issueLedgerStartMonth: '',
 	issueOverdueDays: DEFAULT_ISSUE_OVERDUE_DAYS,
+	ledgerOutputs: 'both',
+	syncScope: 'incremental',
 	classificationRules: {
 		titlePrefixes: {
 			'[BUG]': 'bug',
@@ -194,6 +196,8 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 	const partnerMemberDirectory = normalizeInternalMemberDirectory(rawData.partnerMemberDirectory);
 	const issueLedgerStartMonth = normalizeIssueLedgerStartMonth(rawData.issueLedgerStartMonth);
 	const issueOverdueDays = normalizeIssueOverdueDays(rawData.issueOverdueDays);
+	const ledgerOutputs = normalizeLedgerOutputs(rawData.ledgerOutputs);
+	const syncScope = normalizeSyncScope(rawData.syncScope);
 	const gitlabReadTokens = normalizeReadTokens(rawData.gitlabReadTokens, mergedSettings.gitlabToken);
 	const localNewIssueNotifications = typeof rawData.localNewIssueNotifications === 'boolean'
 		? rawData.localNewIssueNotifications
@@ -232,6 +236,8 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 		gitlabReadTokens,
 		issueLedgerStartMonth,
 		issueOverdueDays,
+		ledgerOutputs,
+		syncScope,
 		classificationRules,
 		localNewIssueNotifications,
 		feishuWebhookUrl,
@@ -246,6 +252,19 @@ export function normalizeSettings(loadedData?: PersistedSettings): GitlabIssuesS
 function normalizeIssueLedgerStartMonth(value: unknown) {
 	const startMonth = typeof value === 'string' ? value.trim() : '';
 	return /^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth) ? startMonth : '';
+}
+
+/**
+ * An unknown or missing value falls back to writing both ledgers instead of throwing: a bad
+ * persisted value must never be able to break every sync.
+ */
+function normalizeLedgerOutputs(value: unknown): LedgerOutputs {
+	return value === 'ws2' || value === 'legacy' || value === 'both' ? value : DEFAULT_SETTINGS.ledgerOutputs;
+}
+
+/** An unknown or missing value falls back to the incremental (cheap) default, never to 'full'. */
+function normalizeSyncScope(value: unknown): SyncScope {
+	return value === 'full' || value === 'incremental' ? value : DEFAULT_SETTINGS.syncScope;
 }
 
 /**
@@ -291,6 +310,24 @@ const SHARED_OPTIONS = {
 	refreshRates: {off: "off", "15": "15", "30": "30", "45": "45", "60": "60", "120": "120"},
 	scopeOptionsEn: {personal: "Personal", project: "Project", group: "Group"},
 	scopeOptionsZh: {personal: "个人", project: "项目", group: "组织"},
+	ledgerOutputsEn: {
+		both: 'Both workbooks',
+		ws2: 'Only 工作表2 (29 columns)',
+		legacy: 'Only the legacy ledger (18 columns)',
+	},
+	ledgerOutputsZh: {
+		both: '两份都写',
+		ws2: '只写新表（工作表2 · 29 列）',
+		legacy: '只写旧表（18 列）',
+	},
+	syncScopeEn: {
+		incremental: 'Incremental (only changed Issues)',
+		full: 'Full (re-scan every Issue comment timeline)',
+	},
+	syncScopeZh: {
+		incremental: '增量（只处理有变化的）',
+		full: '全量（重扫所有 issue 的评论时间线）',
+	},
 } as const;
 
 const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
@@ -464,6 +501,18 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: "Compatibility mode for the original single-endpoint importer.",
 				options: SHARED_OPTIONS.scopeOptionsEn,
 				value: "gitlabIssuesLevel"
+			},
+			{
+				title: 'Ledger Output',
+				description: 'Which Excel ledgers a sync writes: both, only 工作表2 (29 columns), or only the legacy 18-column ledger.',
+				options: SHARED_OPTIONS.ledgerOutputsEn,
+				value: 'ledgerOutputs',
+			},
+			{
+				title: 'Sync Scope',
+				description: 'Incremental only re-reads the comment timeline of Issues that changed or went stale. Full re-scans every Issue instead and is very slow: roughly 40 minutes with two tokens.',
+				options: SHARED_OPTIONS.syncScopeEn,
+				value: 'syncScope',
 			}
 		],
 		checkBoxInputs: [{
@@ -682,6 +731,18 @@ const SETTINGS_BY_LANGUAGE: Record<UiLanguage, SettingsTab> = {
 				description: "兼容原始单接口导入路径的旧设置。",
 				options: SHARED_OPTIONS.scopeOptionsZh,
 				value: "gitlabIssuesLevel"
+			},
+			{
+				title: '台账产出',
+				description: '每轮同步写哪几份 Excel 台账：两份都写、只写工作表2（29 列），或只写旧版 18 列台账。',
+				options: SHARED_OPTIONS.ledgerOutputsZh,
+				value: 'ledgerOutputs',
+			},
+			{
+				title: '同步范围',
+				description: '「增量」只重扫有变化或已过期的 issue 的评论时间线；「全量」强制把所有 issue 的评论时间线重扫一遍，非常慢 —— 两个令牌约 40 分钟。',
+				options: SHARED_OPTIONS.syncScopeZh,
+				value: 'syncScope',
 			}
 		],
 		checkBoxInputs: [{
