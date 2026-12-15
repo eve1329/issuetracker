@@ -1,0 +1,24 @@
+src/SettingsTab/settings-tab.ts
+  h_4736c9da8bbf07 4,141-142,144-149
+src/SettingsTab/settings-types.ts
+  h_4736c9da8bbf07 6-9,35-38,101
+src/SettingsTab/settings.ts
+  h_4736c9da8bbf07 1,107-108,199-200,239-240,257-269,313-330,504-515,734-745
+src/Sync/sync-service.ts
+  h_4736c9da8bbf07 399-411,416-428,682-688
+tests/SettingsTab/settings.test.ts
+  h_4736c9da8bbf07 31-32,270-343,634-652
+tests/Sync/sync-service.test.ts
+  h_4736c9da8bbf07 1269-1353,2708-2770
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.1",
+  "base_commit_sha": "0e8c54ad6b4d6e5b494937bfd3cb9ebf22923b60",
+  "prompts": {},
+  "humans": {
+    "h_4736c9da8bbf07": {
+      "author": "EvElynn <yangming168@h-partners.com>"
+    }
+  }
+}
